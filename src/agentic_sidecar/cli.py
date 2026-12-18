@@ -1,4 +1,4 @@
-"""Command line: `sidecar validate` and `sidecar stamp`."""
+"""Command line: `sidecar validate`, `sidecar stamp`, `sidecar add-inspection`."""
 
 from __future__ import annotations
 
@@ -7,7 +7,11 @@ import json
 import sys
 from dataclasses import asdict
 
-from .core import HASH_ALGORITHMS, SPEC_VERSION, stamp, validate_file
+from .core import HASH_ALGORITHMS, SPEC_VERSION, SidecarError, append_inspection, stamp, validate_file
+
+
+def _err(msg: str) -> None:
+    print(f"error: {msg}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -26,6 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--algorithm", choices=HASH_ALGORITHMS, default="sha256")
     s.add_argument("--mime-type")
     s.add_argument("--prune-stale", action="store_true", help="drop inspections made against an older hash")
+
+    a = sub.add_parser("add-inspection", help="append one inspection safely (locked, atomic, validated)")
+    a.add_argument("target", help="the parent file or its sidecar")
+    a.add_argument("inspection", help="JSON file holding one inspection object, or - for stdin")
+    a.add_argument("--allow-stale", action="store_true",
+                   help="keep it even if parent_hash is not the current hash (it will show as stale)")
 
     args = ap.parse_args(argv)
 
@@ -47,9 +57,31 @@ def main(argv: list[str] | None = None) -> int:
             print()
         return 1 if failed else 0
 
-    for parent in args.parents:
-        side, _ = stamp(parent, args.algorithm, mime_type=args.mime_type, prune_stale=args.prune_stale)
-        print(f"stamped {side}")
+    if args.cmd == "stamp":
+        failed = False
+        for parent in args.parents:  # one bad path must not stop the batch
+            try:
+                side, _ = stamp(parent, args.algorithm, mime_type=args.mime_type, prune_stale=args.prune_stale)
+                print(f"stamped {side}")
+            except (OSError, SidecarError) as e:
+                failed = True
+                _err(f"{parent}: {e.strerror or e}" if isinstance(e, OSError) else f"{parent}: {e}")
+        return 1 if failed else 0
+
+    try:
+        raw = sys.stdin.read() if args.inspection == "-" else open(args.inspection, encoding="utf-8").read()
+        inspection = json.loads(raw)
+        side, _ = append_inspection(args.target, inspection, allow_stale=args.allow_stale)
+    except json.JSONDecodeError as e:
+        _err(f"inspection is not valid JSON: {e}")
+        return 1
+    except OSError as e:
+        _err(f"{e.filename or args.inspection}: {e.strerror or e}")
+        return 1
+    except SidecarError as e:
+        _err(str(e))
+        return 1
+    print(f"appended {inspection.get('id')} to {side}")
     return 0
 
 

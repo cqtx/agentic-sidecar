@@ -5,19 +5,28 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
-from typing import Any, Iterable, Literal
+from typing import Any, Iterable, Iterator, Literal
 
 from jsonschema import Draft202012Validator
 
-SPEC_VERSION = "0.2.0"
+SPEC_VERSION = "0.2.1"
 SIDECAR_SUFFIX = ".meta.json"
-SCHEMA_ID = "https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json"
+LOCK_SUFFIX = ".lock"
+SCHEMA_ID = "urn:agentic-sidecar:schema:0.2"  # identifier only, never fetched
+SCHEMA_FILE = "schema/sidecar-0.2.schema.json"
+LEGACY_SCHEMA_URLS = {  # written by 0.2.0 stamps; unfetchable while the repo is private
+    "https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json",
+}
 HASH_ALGORITHMS = ("sha256", "blake3")
-DTYPE_SIZES = {"float32": 4, "float16": 2, "int8": 1}
+DTYPE_SIZES = {"float64": 8, "float32": 4, "float16": 2, "bfloat16": 2, "int8": 1}
+LOCK_WAIT_S = 10.0   # how long a writer waits for another writer
+LOCK_STALE_S = 60.0  # a lock older than this is assumed abandoned (crashed writer)
 MTIME_TOLERANCE_S = 2.0  # FAT/exFAT store mtime with 2 s resolution
 CHUNK = 1 << 20
 
@@ -61,7 +70,7 @@ def hash_file(path: str | os.PathLike, algorithm: str = "sha256") -> str:
 # --------------------------------------------------------------------------- schema
 
 def load_schema() -> dict:
-    text = resources.files("agentic_sidecar").joinpath("schema/sidecar-0.2.0.schema.json").read_text("utf-8")
+    text = resources.files("agentic_sidecar").joinpath(SCHEMA_FILE).read_text("utf-8")
     return json.loads(text)
 
 
@@ -248,6 +257,76 @@ def validate_file(sidecar_path: str | os.PathLike, check_parent: CheckParent = "
     return validate(doc, sidecar_path, check_parent)
 
 
+# --------------------------------------------------------------------------- writing (locks + atomic swap)
+
+class SidecarError(Exception):
+    """A write was refused. The message is one line, safe to print."""
+
+
+class LockTimeout(SidecarError):
+    pass
+
+
+@contextmanager
+def sidecar_lock(sidecar: str | os.PathLike, timeout: float = LOCK_WAIT_S) -> Iterator[None]:
+    """Exclusive writer lock: <sidecar>.lock, created with O_EXCL (works on Linux, macOS, Windows).
+
+    Every writer (maintainer or inspector) holds it for its whole read-modify-write.
+    A lock older than LOCK_STALE_S is treated as left behind by a crashed writer and removed.
+    """
+    side = Path(sidecar)
+    lock = side.with_name(side.name + LOCK_SUFFIX)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.monotonic() >= deadline:
+                raise LockTimeout(f"{side.name} is locked by another writer ({lock.name})") from None
+            time.sleep(0.05)
+            continue
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode())
+        finally:
+            os.close(fd)
+        break
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _atomic_write(side: Path, doc: dict) -> None:
+    """Write to a unique temp file, then rename over the sidecar, so readers never see half a file."""
+    tmp = side.with_name(f"{side.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", "utf-8")
+        os.replace(tmp, side)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_doc(side: Path) -> dict:
+    try:
+        doc = json.loads(side.read_text("utf-8"))
+    except json.JSONDecodeError as e:
+        raise SidecarError(f"{side.name} is not valid JSON: {e}") from None
+    if not isinstance(doc, dict):
+        raise SidecarError(f"{side.name}: top level must be an object")
+    return doc
+
+
+def _as_sidecar(path: str | os.PathLike) -> Path:
+    p = Path(path)
+    return p if p.name.endswith(SIDECAR_SUFFIX) else sidecar_path_for(p)
+
+
 # --------------------------------------------------------------------------- stamping (maintainer side)
 
 def stamp(
@@ -262,33 +341,77 @@ def stamp(
     Inspections are kept; ones made against an old hash become stale (or are removed with prune_stale).
     """
     parent = Path(parent)
-    st = parent.stat()
+    if parent.is_dir():
+        raise SidecarError(f"{parent} is a directory; stamp files only")
     side = sidecar_path_for(parent)
-    doc: dict = json.loads(side.read_text("utf-8")) if side.exists() else {}
 
-    identity = {
-        "parent_name": parent.name,
-        **({"mime_type": mime_type} if mime_type else
-           ({"mime_type": doc["identity"]["mime_type"]} if doc.get("identity", {}).get("mime_type") else {})),
-        "size_bytes": st.st_size,
-        "modified_at": _iso(st.st_mtime),
-        "hash": {"algorithm": algorithm, "value": hash_file(parent, algorithm)},
-        "stamped_at": _iso(datetime.now(timezone.utc).timestamp()),
-        "stamped_by": stamped_by or {"name": "agentic-sidecar", "version": SPEC_VERSION},
-    }
-    inspections = doc.get("inspections", [])
-    if prune_stale:
-        inspections = [i for i in inspections if i.get("parent_hash") == identity["hash"]["value"]]
+    with sidecar_lock(side):
+        st = parent.stat()
+        digest = hash_file(parent, algorithm)
+        doc: dict = _read_doc(side) if side.exists() else {}
+        old_identity = doc.get("identity") if isinstance(doc.get("identity"), dict) else {}
 
-    new_doc = {"$schema": SCHEMA_ID, "spec_version": SPEC_VERSION, "identity": identity}
-    for key in ("container", "privacy"):
-        if key in doc:
-            new_doc[key] = doc[key]
-    new_doc["inspections"] = inspections
-    if "extensions" in doc:
-        new_doc["extensions"] = doc["extensions"]
+        identity = {"parent_name": parent.name}
+        mime = mime_type or old_identity.get("mime_type")
+        if mime:
+            identity["mime_type"] = mime
+        identity.update({
+            "size_bytes": st.st_size,
+            "modified_at": _iso(st.st_mtime),
+            "hash": {"algorithm": algorithm, "value": digest},
+            "stamped_at": _iso(datetime.now(timezone.utc).timestamp()),
+            "stamped_by": stamped_by or {"name": "agentic-sidecar", "version": SPEC_VERSION},
+        })
+        inspections = doc.get("inspections", [])
+        if prune_stale:
+            inspections = [i for i in inspections if i.get("parent_hash") == digest]
 
-    tmp = side.with_name(side.name + ".tmp")
-    tmp.write_text(json.dumps(new_doc, indent=2, ensure_ascii=False) + "\n", "utf-8")
-    os.replace(tmp, side)  # atomic swap so readers never see a half-written sidecar
+        new_doc: dict = {}
+        if doc.get("$schema") and doc["$schema"] not in LEGACY_SCHEMA_URLS:
+            new_doc["$schema"] = doc["$schema"]  # keep a user's own editor hint
+        new_doc.update({"spec_version": SPEC_VERSION, "identity": identity})
+        for key in ("container", "privacy"):
+            if key in doc:
+                new_doc[key] = doc[key]
+        new_doc["inspections"] = inspections
+        if "extensions" in doc:
+            new_doc["extensions"] = doc["extensions"]
+
+        _atomic_write(side, new_doc)
     return side, new_doc
+
+
+# --------------------------------------------------------------------------- appending (inspector side)
+
+def append_inspection(
+    target: str | os.PathLike,
+    inspection: dict,
+    allow_stale: bool = False,
+) -> tuple[Path, dict]:
+    """Append one inspection under the writer lock. Re-reads the sidecar inside the lock, so
+    concurrent inspectors and a concurrent re-stamp never drop each other's work.
+
+    target is the parent file or its sidecar. Refuses (SidecarError) when:
+      - the sidecar does not exist (stamp first),
+      - inspection.parent_hash is not the current identity hash (the parent changed under you),
+      - the id is already used, or the result would not validate.
+    """
+    side = _as_sidecar(target)
+    if not isinstance(inspection, dict):
+        raise SidecarError("inspection must be a JSON object")
+    with sidecar_lock(side):
+        if not side.exists():
+            raise SidecarError(f"{side.name} does not exist; run `sidecar stamp` on the parent first")
+        doc = _read_doc(side)
+        current = doc.get("identity", {}).get("hash", {}).get("value")
+        if inspection.get("parent_hash") != current and not allow_stale:
+            raise SidecarError("parent_hash does not match the current identity hash: the parent changed "
+                               "since you inspected it. Re-inspect, or pass allow_stale to keep it as history")
+        if any(i.get("id") == inspection.get("id") for i in doc.get("inspections", [])):
+            raise SidecarError(f"inspection id '{inspection.get('id')}' already exists")
+        doc.setdefault("inspections", []).append(inspection)
+        errors = [f for f in validate(doc, side) if f.level == "error"]
+        if errors:
+            raise SidecarError("result would be invalid: " + "; ".join(f"{f.path or '/'}: {f.message}" for f in errors))
+        _atomic_write(side, doc)
+    return side, doc

@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json",
+  "$id": "urn:agentic-sidecar:schema:0.2",
   "title": "Agentic Sidecar",
-  "description": "Agent-facing companion file for any parent file. Spec v0.2.0.",
+  "description": "Agent-facing companion file for any parent file. Spec v0.2.x. The $id is an identifier, not a download URL.",
   "type": "object",
   "required": ["spec_version", "identity", "inspections"],
   "properties": {
-    "$schema": { "type": "string" },
+    "$schema": { "description": "Optional editor hint. Readers must not fetch or require it.", "type": "string" },
     "spec_version": {
       "description": "Semver of the spec this sidecar follows.",
       "type": "string",
@@ -160,7 +160,7 @@
       "properties": {
         "model": { "$ref": "#/$defs/agent" },
         "dimensions": { "type": "integer", "minimum": 1 },
-        "dtype": { "enum": ["float32", "float16", "int8"] },
+        "dtype": { "enum": ["float64", "float32", "float16", "bfloat16", "int8"] },
         "of": {
           "description": "What was embedded: the whole parent, the summary, or an excerpt anchor.",
           "type": "string"
