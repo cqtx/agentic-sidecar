@@ -243,3 +243,148 @@ def test_stamp_keeps_mime_type(pair):
     stamp(parent, mime_type="image/jpeg")
     _, doc = stamp(parent)
     assert doc["identity"]["mime_type"] == "image/jpeg"
+
+
+# ---- v0.2.1: issue #1 (schema id) ---------------------------------------------
+
+def test_stamp_writes_no_unfetchable_schema_url(pair):
+    _, _, doc = pair
+    assert "$schema" not in doc
+    from agentic_sidecar.core import load_schema
+    assert load_schema()["$id"].startswith("urn:")
+
+
+def test_restamp_drops_legacy_url_keeps_user_hint(pair):
+    from agentic_sidecar.core import LEGACY_SCHEMA_URLS
+    parent, side, doc = pair
+    doc["$schema"] = next(iter(LEGACY_SCHEMA_URLS))
+    side.write_text(json.dumps(doc))
+    assert "$schema" not in stamp(parent)[1]
+    doc = json.loads(side.read_text())
+    doc["$schema"] = "./sidecar-0.2.schema.json"
+    side.write_text(json.dumps(doc))
+    assert stamp(parent)[1]["$schema"] == "./sidecar-0.2.schema.json"
+
+
+def test_v020_sidecars_still_valid():
+    doc = json.loads(EXAMPLE.read_text())
+    doc["spec_version"] = "0.2.0"
+    assert codes(validate(doc), "error") == []
+
+
+# ---- v0.2.1: issue #2 (concurrent writers) -----------------------------------
+
+from agentic_sidecar import SidecarError, LockTimeout, append_inspection, sidecar_lock  # noqa: E402
+
+
+def _insp(doc, i):
+    return {"id": f"p{i}", "inspector": {"name": "t"}, "created_at": "2026-12-17T00:00:00Z",
+            "parent_hash": doc["identity"]["hash"]["value"]}
+
+
+def test_concurrent_appends_lose_nothing(pair):
+    from concurrent.futures import ThreadPoolExecutor
+    _, side, doc = pair
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(lambda i: append_inspection(side, _insp(doc, i)), range(40)))
+    ids = {i["id"] for i in json.loads(side.read_text())["inspections"]}
+    assert ids == {f"p{i}" for i in range(40)}
+    assert not list(side.parent.glob("*.lock")) and not list(side.parent.glob("*.tmp"))
+
+
+def test_restamp_during_appends_keeps_passes(pair):
+    from concurrent.futures import ThreadPoolExecutor
+    parent, side, doc = pair
+    def work(i):
+        if i % 5 == 0:
+            stamp(parent)
+        else:
+            append_inspection(parent, _insp(doc, i))
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(work, range(30)))
+    ids = {i["id"] for i in json.loads(side.read_text())["inspections"]}
+    assert ids == {f"p{i}" for i in range(30) if i % 5}
+
+
+def test_append_refuses_stale_hash(pair):
+    parent, side, doc = pair
+    old = _insp(doc, 1)
+    parent.write_bytes(b"edited")
+    stamp(parent)
+    with pytest.raises(SidecarError, match="parent changed"):
+        append_inspection(side, old)
+    append_inspection(side, old, allow_stale=True)
+    assert "stale-inspection" in codes(validate_file(side), "warning")
+
+
+def test_append_refuses_duplicate_invalid_and_missing(pair, tmp_path):
+    _, side, doc = pair
+    append_inspection(side, _insp(doc, 1))
+    with pytest.raises(SidecarError, match="already exists"):
+        append_inspection(side, _insp(doc, 1))
+    bad = _insp(doc, 2) | {"surprise": True}
+    with pytest.raises(SidecarError, match="invalid"):
+        append_inspection(side, bad)
+    with pytest.raises(SidecarError, match="stamp"):
+        append_inspection(tmp_path / "nothing.bin", _insp(doc, 3))
+
+
+def test_lock_times_out_and_breaks_stale_lock(pair):
+    import os, time
+    from agentic_sidecar import core
+    _, side, _ = pair
+    with sidecar_lock(side):
+        with pytest.raises(LockTimeout):
+            with sidecar_lock(side, timeout=0.2):
+                pass
+    lock = side.with_name(side.name + ".lock")
+    lock.write_text("123")
+    old = time.time() - core.LOCK_STALE_S - 5
+    os.utime(lock, (old, old))
+    with sidecar_lock(side, timeout=0.2):
+        pass
+    assert not lock.exists()
+
+
+def test_cli_add_inspection(pair, tmp_path, capsys):
+    _, side, doc = pair
+    f = tmp_path / "insp.json"
+    f.write_text(json.dumps(_insp(doc, 9)))
+    assert main(["add-inspection", str(side), str(f)]) == 0
+    assert main(["add-inspection", str(side), str(f)]) == 1
+    assert "already exists" in capsys.readouterr().err
+
+
+# ---- v0.2.1: issue #4 (nits) ---------------------------------------------------
+
+@pytest.mark.parametrize("dtype,size", [("float64", 8), ("bfloat16", 2)])
+def test_more_dtypes(pair, dtype, size):
+    _, side, doc = pair
+    vec = side.with_name("photo.jpg.meta.e.bin")
+    vec.write_bytes(b"\0" * 3 * size)
+    add_inspection(side, doc, freeform={"embeddings": [
+        {"model": {"name": "m"}, "dimensions": 3, "dtype": dtype, "file": vec.name}]})
+    assert codes(validate_file(side), "error") == []
+
+
+def test_unknown_dtype_is_clean_finding(pair):
+    _, side, doc = pair
+    add_inspection(side, doc, freeform={"embeddings": [
+        {"model": {"name": "m"}, "dimensions": 1, "dtype": "uint4", "vector": [1]}]})
+    assert "schema" in codes(validate_file(side), "error")
+
+
+def test_cli_stamp_directory_and_missing_continue_batch(tmp_path, capsys):
+    good = tmp_path / "ok.txt"
+    good.write_text("x")
+    rc = main(["stamp", str(tmp_path), str(tmp_path / "missing.txt"), str(good)])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "is a directory" in captured.err and "No such file" in captured.err
+    assert "Traceback" not in captured.err
+    assert (tmp_path / "ok.txt.meta.json").exists()
+
+
+def test_schema_dtypes_match_validator():
+    from agentic_sidecar.core import DTYPE_SIZES, load_schema
+    assert set(load_schema()["$defs"]["embedding"]["properties"]["dtype"]["enum"]) == set(DTYPE_SIZES)

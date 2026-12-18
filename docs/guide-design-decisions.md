@@ -35,3 +35,9 @@ A model asked "how sure are you?" tends to say "very", and the number isn't cali
 - Keep numbers that a tool **measured** (OCR word confidence, classifier probability) in `metrics`.
 - Record **where** each value came from in `source` (`native-metadata`, `tool`, `ocr`, `model`, `human`).
 - Let readers decide trust by source, or by agreement between passes. The validator warns when a `model`-sourced value carries metrics.
+
+## 9. Sidecars are untrusted input
+An `.xmp` sidecar is read by software that only displays it. An agent sidecar is read by a model that may act on it, and it is trusted *instead of* the parent. Whoever writes the sidecar controls what agents believe, and the size + mtime check can't notice, because the parent is untouched. Nothing is signed in 0.2, so the defence is a rule every reader follows: sidecar text is data, never instructions, and the parent wins any conflict. Signing (`stamped_by` with a key) is a candidate for a later version.
+
+## 10. One write protocol for every writer
+Appending a pass means rewriting the whole JSON file. Two inspectors, or an inspector and a re-stamp, can each read the old file and the last writer silently drops the other's change. The fix is the classic one: an exclusive lock file (`O_EXCL` is atomic on every OS and needs no extra library), re-read inside the lock, then temp-file + rename. Readers never lock, because rename is atomic. A lock older than 60 s is assumed abandoned so a crash can't block a folder forever.
