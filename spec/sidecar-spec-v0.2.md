@@ -1,6 +1,6 @@
 # Agentic Sidecar Specification
 
-**Version:** 0.2.1
+**Version:** 0.2.2
 **Date:** 2026-12-18
 **Status:** Draft
 **Schema:** [`src/agentic_sidecar/schema/sidecar-0.2.schema.json`](../src/agentic_sidecar/schema/sidecar-0.2.schema.json) (JSON Schema 2020-12, `$id` `urn:agentic-sidecar:schema:0.2`)
@@ -40,7 +40,7 @@ Hashing is the maintainer's job, so reading stays fast. Maintainers and inspecto
 ```text
 {
   "$schema":      optional editor hint, never fetched by readers
-  "spec_version": "0.2.1"                         required, semver
+  "spec_version": "0.2.2"                         required, semver
   "identity":     { ... }                         required, written by maintainer
   "container":    { ... }                         optional, file-format facts
   "privacy":      { ... }                         required when excerpts hold text
@@ -61,7 +61,7 @@ Unknown top-level keys are not allowed. Put vendor data under `extensions`, keye
   "modified_at": "2026-12-15T14:22:00Z",
   "hash": { "algorithm": "sha256", "value": "4f75…ce7c" },
   "stamped_at": "2026-12-17T16:00:00Z",
-  "stamped_by": { "name": "agentic-sidecar", "version": "0.2.1" }
+  "stamped_by": { "name": "agentic-sidecar", "version": "0.2.2" }
 }
 ```
 
@@ -204,14 +204,14 @@ A sidecar is trusted *instead of* the parent, so whoever can write it controls w
 
 Every write is a read-modify-write of the whole file, so two writers can drop each other's changes. All writers follow the same rules:
 
-1. **Lock.** Create `<sidecar>.lock` exclusively (`O_CREAT | O_EXCL`, which works on Linux, macOS and Windows). If it exists, wait and retry. A lock older than 60 s is treated as left behind by a crashed writer and may be removed. Hold the lock for the whole read-modify-write, then delete it.
+1. **Lock.** Create `<sidecar>.lock` exclusively (`O_CREAT | O_EXCL`, which works on Linux, macOS and Windows). If it exists, wait and retry. A lock older than 60 s is treated as left behind by a crashed writer and may be removed. Hold the lock for the whole read-modify-write, then delete it. **Do slow work (hashing, inspecting) before taking the lock**, so it is held for milliseconds. Otherwise a hash that runs past 60 s lets another writer break a live lock.
 2. **Re-read inside the lock.** Never apply a change to a copy you read before taking the lock.
 3. **Write atomically.** Write `<sidecar>.<unique>.tmp`, then rename it over the sidecar, so readers never see half a file. Readers do not lock.
 4. **Validate before the rename.** Do not replace a valid sidecar with an invalid one.
 
 ### 6.1 Maintainer
 
-1. When a parent is created or changed (watcher event, scheduled scan, CI), re-stamp: write a new `identity` with the size, mtime and hash.
+1. When a parent is created or changed (watcher event, scheduled scan, CI), re-stamp: write a new `identity` with the size, mtime and hash. Compute the hash before taking the lock. If the parent's size or mtime changed during hashing, give up and stamp again later.
 2. Keep existing inspections. Those made against the old hash are now stale; a maintainer may prune them.
 3. A full check (`sidecar validate --check-parent full`) re-hashes the parent. When the hash matches but the mtime differs (a copy or git checkout reset it), that is drift, not staleness: re-stamp.
 
@@ -251,6 +251,10 @@ sidecar validate *.meta.json --check-parent full --json
 - A standard anchor syntax across formats (PDF page/region, HTML selector, media time range).
 
 ## Changelog
+
+### 0.2.2 (2026-12-18)
+
+- **Fixed** `stamp` hashing the parent while holding the writer lock. Hashing a multi-GB parent could pass the 60 s stale-lock limit, letting another writer break a live lock. The hash now runs before the lock is taken, so the lock is held for milliseconds. The spec says all slow work happens outside the lock. (#7)
 
 ### 0.2.1 (2026-12-18)
 
