@@ -342,7 +342,7 @@ def stamp(
     """
     parent = Path(parent)
     if parent.is_dir():
-        raise SidecarError(f"{parent} is a directory; stamp files only")
+        raise SidecarError("not a file (it is a directory)")
     side = sidecar_path_for(parent)
 
     with sidecar_lock(side):
