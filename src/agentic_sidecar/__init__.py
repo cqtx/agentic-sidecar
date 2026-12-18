@@ -1,15 +1,20 @@
-"""Agentic Sidecar: agent-facing companion files, spec v0.2."""
+"""Agentic Sidecar: agent-facing companion files, spec v0.3 (reads 0.2 files)."""
 
 from .core import (
+    BASE_SPEC_VERSION,
     SPEC_VERSION,
     SIDECAR_SUFFIX,
     Finding,
     LockTimeout,
     SidecarError,
     append_inspection,
+    canonical_json,
     hash_file,
+    hash_rows,
     load_schema,
     parent_path_for,
+    prepare_data,
+    set_data,
     sidecar_lock,
     sidecar_path_for,
     stamp,
@@ -17,8 +22,9 @@ from .core import (
     validate_file,
 )
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 __all__ = [
-    "SPEC_VERSION", "SIDECAR_SUFFIX", "Finding", "LockTimeout", "SidecarError", "append_inspection", "sidecar_lock", "hash_file", "load_schema",
-    "parent_path_for", "sidecar_path_for", "stamp", "validate", "validate_file",
+    "BASE_SPEC_VERSION", "SPEC_VERSION", "SIDECAR_SUFFIX", "Finding", "LockTimeout", "SidecarError",
+    "append_inspection", "canonical_json", "hash_file", "hash_rows", "load_schema", "parent_path_for",
+    "prepare_data", "set_data", "sidecar_lock", "sidecar_path_for", "stamp", "validate", "validate_file",
 ]

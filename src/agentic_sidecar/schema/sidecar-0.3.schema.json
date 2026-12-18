@@ -1,0 +1,815 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-sidecar:schema:0.3",
+  "title": "Agentic Sidecar",
+  "description": "Agent-facing companion file for any parent file. Spec v0.3.x; also accepts v0.2.x files. The $id is an identifier, not a download URL.",
+  "type": "object",
+  "required": [
+    "spec_version",
+    "identity",
+    "inspections"
+  ],
+  "properties": {
+    "$schema": {
+      "description": "Optional editor hint. Readers must not fetch or require it.",
+      "type": "string"
+    },
+    "spec_version": {
+      "description": "Semver of the spec this sidecar follows. 0.2.x files are valid 0.3 files. Use 0.3.x only when the file has a data section.",
+      "type": "string",
+      "pattern": "^0\\.[23]\\.\\d+$"
+    },
+    "identity": {
+      "$ref": "#/$defs/identity"
+    },
+    "container": {
+      "$ref": "#/$defs/container"
+    },
+    "privacy": {
+      "$ref": "#/$defs/privacy"
+    },
+    "inspections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/inspection"
+      }
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "extensions": {
+      "description": "Vendor data. Keys should be reverse-DNS or x- prefixed.",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "hash": {
+      "type": "object",
+      "required": [
+        "algorithm",
+        "value"
+      ],
+      "properties": {
+        "algorithm": {
+          "enum": [
+            "sha256",
+            "blake3"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "agent": {
+      "description": "A tool or model that produced data.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "source": {
+      "description": "Where a value came from. Provenance replaces self-rated trust.",
+      "enum": [
+        "native-metadata",
+        "tool",
+        "ocr",
+        "model",
+        "human"
+      ]
+    },
+    "metrics": {
+      "description": "Machine-measured scores only (e.g. OCR engine confidence). Never a model's self-rating.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "identity": {
+      "type": "object",
+      "required": [
+        "parent_name",
+        "size_bytes",
+        "modified_at",
+        "hash",
+        "stamped_at",
+        "stamped_by"
+      ],
+      "properties": {
+        "parent_name": {
+          "description": "File name of the parent, including extension. The sidecar must be named <parent_name>.meta.json.",
+          "type": "string",
+          "minLength": 1,
+          "not": {
+            "pattern": "[/\\\\]"
+          }
+        },
+        "mime_type": {
+          "type": "string"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modified_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "stamped_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "stamped_by": {
+          "$ref": "#/$defs/agent"
+        }
+      },
+      "additionalProperties": false
+    },
+    "container": {
+      "description": "Facts about the file format. Points to native metadata rather than copying it.",
+      "type": "object",
+      "properties": {
+        "native_metadata": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "exif",
+              "xmp",
+              "iptc",
+              "id3",
+              "pdf-info",
+              "ooxml-core",
+              "html-meta",
+              "other"
+            ]
+          }
+        },
+        "dimensions": {
+          "type": "object",
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "page_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "color_space": {
+          "type": "string"
+        },
+        "captured_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "additionalProperties": false
+    },
+    "privacy": {
+      "type": "object",
+      "required": [
+        "contains_pii",
+        "redaction_policy"
+      ],
+      "properties": {
+        "contains_pii": {
+          "type": "boolean"
+        },
+        "redaction_policy": {
+          "description": "none: excerpts verbatim. mask: PII replaced with [REDACTED:<category>]. omit-excerpts: no excerpt text stored, anchors only.",
+          "enum": [
+            "none",
+            "mask",
+            "omit-excerpts"
+          ]
+        },
+        "pii_categories": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "name",
+              "email",
+              "phone",
+              "address",
+              "government-id",
+              "financial",
+              "health",
+              "biometric",
+              "credential",
+              "other"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "excerpt": {
+      "type": "object",
+      "required": [
+        "anchor"
+      ],
+      "properties": {
+        "anchor": {
+          "description": "Where in the parent this comes from, e.g. page-1/region-3, #section-id, line-40.",
+          "type": "string",
+          "minLength": 1
+        },
+        "byte_range": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "bbox": {
+          "description": "x, y, width, height in parent pixels (or PDF points).",
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "redacted": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "metrics": {
+          "$ref": "#/$defs/metrics"
+        }
+      },
+      "additionalProperties": false
+    },
+    "embedding": {
+      "type": "object",
+      "required": [
+        "model",
+        "dimensions",
+        "dtype"
+      ],
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/agent"
+        },
+        "dimensions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "dtype": {
+          "enum": [
+            "float64",
+            "float32",
+            "float16",
+            "bfloat16",
+            "int8"
+          ]
+        },
+        "of": {
+          "description": "What was embedded: the whole parent, the summary, or an excerpt anchor.",
+          "type": "string"
+        },
+        "vector": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "file": {
+          "description": "Relative path to a raw little-endian vector file next to the sidecar.",
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "vector"
+          ],
+          "not": {
+            "required": [
+              "file"
+            ]
+          }
+        },
+        {
+          "required": [
+            "file"
+          ],
+          "not": {
+            "required": [
+              "vector"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "inspection": {
+      "description": "One inspection pass. A sidecar can hold many (different models, tools, dates).",
+      "type": "object",
+      "required": [
+        "id",
+        "inspector",
+        "created_at",
+        "parent_hash"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "inspector": {
+          "$ref": "#/$defs/agent"
+        },
+        "model": {
+          "$ref": "#/$defs/agent"
+        },
+        "created_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "parent_hash": {
+          "description": "Hash value of the parent when this pass ran. If it differs from identity.hash.value, this pass is stale.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "content": {
+          "type": "object",
+          "properties": {
+            "language": {
+              "description": "BCP 47 tag of the source text. Not translated.",
+              "type": "string"
+            },
+            "document_type": {
+              "type": "string"
+            },
+            "summary": {
+              "description": "Short plain-text summary, in the source language.",
+              "type": "string",
+              "maxLength": 2000
+            },
+            "description": {
+              "description": "Short plain-text visual description (images, video).",
+              "type": "string",
+              "maxLength": 2000
+            },
+            "excerpts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/excerpt"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "semantic": {
+          "type": "object",
+          "properties": {
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            },
+            "domain": {
+              "type": "string"
+            },
+            "urgency": {
+              "enum": [
+                "low",
+                "normal",
+                "high"
+              ]
+            },
+            "entities": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  },
+                  "anchor": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/source"
+                  },
+                  "metrics": {
+                    "$ref": "#/$defs/metrics"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "freeform": {
+          "type": "object",
+          "properties": {
+            "notes": {
+              "description": "Short structured plain text for agents (bullets, key: value).",
+              "type": "string",
+              "maxLength": 4000
+            },
+            "embeddings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/embedding"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "metrics": {
+          "$ref": "#/$defs/metrics"
+        }
+      },
+      "additionalProperties": false
+    },
+    "date": {
+      "type": "string",
+      "format": "date"
+    },
+    "origin": {
+      "description": "Backend system (and query) a value came from. Replaces the human/tool/model source for report data.",
+      "type": "object",
+      "required": [
+        "system"
+      ],
+      "properties": {
+        "system": {
+          "type": "string",
+          "minLength": 1
+        },
+        "query": {
+          "description": "Query, view, job or report ID that produced the data.",
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "run_id": {
+          "description": "ID of the run that produced this extract, if the system has one.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "maxLength": 64
+        },
+        "type": {
+          "description": "string, integer, number, boolean, date (YYYY-MM-DD), datetime (RFC 3339), currency (number in major units, e.g. 12.50), percent (a fraction: 0.125 means 12.5%).",
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "date",
+            "datetime",
+            "currency",
+            "percent"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "unit": {
+          "description": "Unit for integer/number fields, e.g. units, kg, hours. UCUM codes are preferred.",
+          "type": "string"
+        },
+        "currency": {
+          "description": "ISO 4217 code when every value uses one currency.",
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "currency_field": {
+          "description": "Name of a string field holding each row's ISO 4217 code (mixed currencies).",
+          "type": "string"
+        },
+        "pii": {
+          "enum": [
+            "name",
+            "email",
+            "phone",
+            "address",
+            "government-id",
+            "financial",
+            "health",
+            "biometric",
+            "credential",
+            "other"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        },
+        "formula": {
+          "description": "Plain-text calculation for derived fields, e.g. net_sales / units.",
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "currency"
+              }
+            }
+          },
+          "then": {
+            "oneOf": [
+              {
+                "required": [
+                  "currency"
+                ]
+              },
+              {
+                "required": [
+                  "currency_field"
+                ]
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "currency"
+                  ]
+                },
+                {
+                  "required": [
+                    "currency_field"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "integer",
+                  "number"
+                ]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "unit"
+              ]
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "data_file": {
+      "description": "Rows kept in a separate file next to the sidecar.",
+      "type": "object",
+      "required": [
+        "path",
+        "format",
+        "size_bytes"
+      ],
+      "properties": {
+        "path": {
+          "description": "Relative path inside the sidecar's folder, e.g. report.pdf.meta.data.jsonl.",
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "enum": [
+            "jsonl",
+            "csv",
+            "parquet"
+          ]
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "description": "Structured report data that ships with the parent. Strip restricted fields before writing; make one sidecar per audience.",
+      "type": "object",
+      "required": [
+        "report_name",
+        "generated_at",
+        "origin",
+        "fields",
+        "data_hash"
+      ],
+      "properties": {
+        "report_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "grain": {
+          "description": "What one row is, e.g. store-week, sku-day.",
+          "type": "string"
+        },
+        "audience": {
+          "description": "Who this copy was cut for, e.g. store-0042. Free text label.",
+          "type": "string"
+        },
+        "period": {
+          "type": "object",
+          "required": [
+            "start",
+            "end"
+          ],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/date"
+            },
+            "end": {
+              "$ref": "#/$defs/date"
+            }
+          },
+          "additionalProperties": false
+        },
+        "generated_at": {
+          "description": "When the rows were extracted from the source system.",
+          "$ref": "#/$defs/timestamp"
+        },
+        "expires_at": {
+          "description": "After this time the numbers should be treated as possibly out of date.",
+          "$ref": "#/$defs/timestamp"
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "rows": {
+          "description": "Inline rows for small sets (at most 1000). Keys are field names; null means missing.",
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object"
+          }
+        },
+        "file": {
+          "$ref": "#/$defs/data_file"
+        },
+        "data_hash": {
+          "description": "Inline rows: hash of the rows array in RFC 8785 canonical JSON. File: hash of the file's bytes.",
+          "$ref": "#/$defs/hash"
+        },
+        "removed_fields": {
+          "description": "Record of fields stripped from this copy. They must not appear in fields or rows.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "related_reports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "hash"
+            ],
+            "properties": {
+              "name": {
+                "description": "File name (or relative path) of the related report.",
+                "type": "string",
+                "minLength": 1
+              },
+              "hash": {
+                "description": "The related report's identity hash, so the right version is found.",
+                "$ref": "#/$defs/hash"
+              },
+              "relation": {
+                "description": "Plain text, e.g. same-week region rollup, previous week.",
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "rows"
+          ],
+          "not": {
+            "required": [
+              "file"
+            ]
+          }
+        },
+        {
+          "required": [
+            "file"
+          ],
+          "not": {
+            "required": [
+              "rows"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "data"
+        ]
+      },
+      "then": {
+        "properties": {
+          "spec_version": {
+            "pattern": "^0\\.3\\.\\d+$"
+          }
+        }
+      }
+    }
+  ]
+}

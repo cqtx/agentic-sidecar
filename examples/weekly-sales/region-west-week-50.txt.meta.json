@@ -1,0 +1,76 @@
+{
+  "spec_version": "0.3.0",
+  "identity": {
+    "parent_name": "region-west-week-50.txt",
+    "mime_type": "text/plain",
+    "size_bytes": 157,
+    "modified_at": "2026-12-18T01:50:15Z",
+    "hash": {
+      "algorithm": "sha256",
+      "value": "0b011048aa2e267ba6e687ee936da5faff3090ec7da6178f6dabb62b5aba8579"
+    },
+    "stamped_at": "2026-12-18T01:50:16Z",
+    "stamped_by": {
+      "name": "agentic-sidecar",
+      "version": "0.3.0"
+    }
+  },
+  "inspections": [],
+  "data": {
+    "report_name": "Weekly sales by store, region West",
+    "grain": "store-week",
+    "audience": "region-west-managers",
+    "period": {
+      "start": "2026-12-07",
+      "end": "2026-12-13"
+    },
+    "generated_at": "2026-12-14T06:00:00Z",
+    "expires_at": "2027-12-21T06:00:00Z",
+    "origin": {
+      "system": "sales-warehouse",
+      "query": "weekly_store_sales_v3",
+      "run_id": "2026-12-14-0600"
+    },
+    "fields": [
+      {
+        "name": "store_id",
+        "type": "string"
+      },
+      {
+        "name": "store_name",
+        "type": "string"
+      },
+      {
+        "name": "net_sales",
+        "type": "currency",
+        "currency": "USD",
+        "description": "Sales after returns and discounts, before tax."
+      },
+      {
+        "name": "transactions",
+        "type": "integer",
+        "unit": "transactions"
+      },
+      {
+        "name": "wow_change",
+        "type": "percent",
+        "description": "Net sales change vs the previous week.",
+        "formula": "net_sales / net_sales_prev_week - 1"
+      }
+    ],
+    "file": {
+      "path": "region-west-week-50.txt.meta.data.jsonl",
+      "format": "jsonl",
+      "size_bytes": 320,
+      "row_count": 3
+    },
+    "removed_fields": [
+      "gross_margin",
+      "labor_cost"
+    ],
+    "data_hash": {
+      "algorithm": "sha256",
+      "value": "0950c7128c398f72243110a4dca4aa2b81120946c107112bb09f134bb39c9c52"
+    }
+  }
+}
