@@ -201,10 +201,12 @@ Agents do **not** hash the parent. The cheap check catches nearly every real edi
 ## 7. Versioning
 
 - `spec_version` follows semver. Readers accept any `0.2.x`; patch versions only add optional fields or fix text.
-- Each version publishes its JSON Schema with an `$id` URL that contains the version. The current `$id` uses the reserved `.invalid` domain as a placeholder until the schema has a public home (e.g. GitHub Pages).
+- Each version publishes its JSON Schema with an `$id` URL pinned to the release tag, e.g. `https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json`. The URL resolves only while the repository is public.
 - Before 1.0, a minor bump (0.3) may break things.
 
 ## 8. Reference implementation
+
+For agents, see the paste-ready [agent instructions](../docs/agent-instructions.md).
 
 Python package in this repo: `pip install -e .` gives the `sidecar` command.
 
@@ -220,7 +222,6 @@ sidecar validate *.meta.json --check-parent full --json
 - Folder-level sidecars (one file describing a directory), like `llms.txt` for a site.
 - Very large parents: chunked hashes (BLAKE3 Bao tree) so a change in one chunk only invalidates the excerpts in it.
 - A standard anchor syntax across formats (PDF page/region, HTML selector, media time range).
-- Where to host the schema URL.
 
 ## Changelog
 

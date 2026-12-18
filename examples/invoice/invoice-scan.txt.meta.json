@@ -1,5 +1,5 @@
 {
-  "$schema": "https://agentic-sidecar.invalid/schema/0.2.0/sidecar.schema.json",
+  "$schema": "https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json",
   "spec_version": "0.2.0",
   "identity": {
     "parent_name": "invoice-scan.txt",

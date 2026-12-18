@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 
 SPEC_VERSION = "0.2.0"
 SIDECAR_SUFFIX = ".meta.json"
-SCHEMA_ID = "https://agentic-sidecar.invalid/schema/0.2.0/sidecar.schema.json"
+SCHEMA_ID = "https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json"
 HASH_ALGORITHMS = ("sha256", "blake3")
 DTYPE_SIZES = {"float32": 4, "float16": 2, "int8": 1}
 MTIME_TOLERANCE_S = 2.0  # FAT/exFAT store mtime with 2 s resolution

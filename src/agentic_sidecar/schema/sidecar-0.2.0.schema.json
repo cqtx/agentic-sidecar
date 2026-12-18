@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://agentic-sidecar.invalid/schema/0.2.0/sidecar.schema.json",
+  "$id": "https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json",
   "title": "Agentic Sidecar",
   "description": "Agent-facing companion file for any parent file. Spec v0.2.0.",
   "type": "object",

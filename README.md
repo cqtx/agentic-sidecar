@@ -7,6 +7,7 @@ Small JSON files next to any file, so agents can understand it without re-readin
 - **Spec:** [spec/sidecar-spec-v0.2.md](spec/sidecar-spec-v0.2.md) (previous: [v0.1](spec/sidecar-spec-v0.1.md))
 - **Schema:** [src/agentic_sidecar/schema/sidecar-0.2.0.schema.json](src/agentic_sidecar/schema/sidecar-0.2.0.schema.json)
 - **Design guide:** [docs/guide-design-decisions.md](docs/guide-design-decisions.md)
+- **For your agent:** [docs/agent-instructions.md](docs/agent-instructions.md)
 - **Example:** [examples/invoice/](examples/invoice/)
 
 ## Install
