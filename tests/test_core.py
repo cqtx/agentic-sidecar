@@ -388,3 +388,55 @@ def test_cli_stamp_directory_and_missing_continue_batch(tmp_path, capsys):
 def test_schema_dtypes_match_validator():
     from agentic_sidecar.core import DTYPE_SIZES, load_schema
     assert set(load_schema()["$defs"]["embedding"]["properties"]["dtype"]["enum"]) == set(DTYPE_SIZES)
+
+
+# ---- v0.2.2: issue #7 (no hashing inside the lock) ----------------------------
+
+def test_stamp_hashes_before_taking_lock(pair, monkeypatch):
+    from agentic_sidecar import core
+    parent, side, _ = pair
+    lock = side.with_name(side.name + core.LOCK_SUFFIX)
+    real = core.hash_file
+    seen = []
+    def spy(path, algorithm="sha256"):
+        seen.append(lock.exists())
+        return real(path, algorithm)
+    monkeypatch.setattr(core, "hash_file", spy)
+    stamp(parent)
+    assert seen == [False]
+
+
+def test_slow_hash_does_not_block_other_writers(pair, monkeypatch):
+    import threading, time
+    from agentic_sidecar import core
+    parent, side, doc = pair
+    real = core.hash_file
+    started = threading.Event()
+    def slow(path, algorithm="sha256"):
+        started.set()
+        time.sleep(1.0)
+        return real(path, algorithm)
+    monkeypatch.setattr(core, "hash_file", slow)
+    t = threading.Thread(target=stamp, args=(parent,))
+    t.start()
+    started.wait()
+    t0 = time.monotonic()
+    append_inspection(side, _insp(doc, 77))  # must not wait for the hash
+    assert time.monotonic() - t0 < 0.5
+    t.join()
+    assert "p77" in {i["id"] for i in json.loads(side.read_text())["inspections"]}
+
+
+def test_stamp_refuses_parent_changing_mid_hash(pair, monkeypatch):
+    from agentic_sidecar import core
+    parent, side, _ = pair
+    before = side.read_text()
+    real = core.hash_file
+    def edit_during(path, algorithm="sha256"):
+        digest = real(path, algorithm)
+        Path(path).write_bytes(b"edited while hashing, longer")
+        return digest
+    monkeypatch.setattr(core, "hash_file", edit_during)
+    with pytest.raises(SidecarError, match="changed while"):
+        stamp(parent)
+    assert side.read_text() == before

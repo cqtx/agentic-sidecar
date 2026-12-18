@@ -1,4 +1,4 @@
-# Agent instructions: Agentic Sidecar v0.2.1
+# Agent instructions: Agentic Sidecar v0.2.2
 
 Paste the block below into your agent's instructions (AGENTS.md, CLAUDE.md, a system prompt or a skill). It is self-contained, so the agent does not need the full spec. Give the agent the `sidecar` command too (`pip install git+https://github.com/cqtx/agentic-sidecar`) if it will write sidecars.
 

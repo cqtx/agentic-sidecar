@@ -15,7 +15,7 @@ from typing import Any, Iterable, Iterator, Literal
 
 from jsonschema import Draft202012Validator
 
-SPEC_VERSION = "0.2.1"
+SPEC_VERSION = "0.2.2"
 SIDECAR_SUFFIX = ".meta.json"
 LOCK_SUFFIX = ".lock"
 SCHEMA_ID = "urn:agentic-sidecar:schema:0.2"  # identifier only, never fetched
@@ -271,7 +271,8 @@ class LockTimeout(SidecarError):
 def sidecar_lock(sidecar: str | os.PathLike, timeout: float = LOCK_WAIT_S) -> Iterator[None]:
     """Exclusive writer lock: <sidecar>.lock, created with O_EXCL (works on Linux, macOS, Windows).
 
-    Every writer (maintainer or inspector) holds it for its whole read-modify-write.
+    Every writer (maintainer or inspector) holds it for its whole read-modify-write, and only
+    for that: slow work such as hashing the parent happens before the lock is taken.
     A lock older than LOCK_STALE_S is treated as left behind by a crashed writer and removed.
     """
     side = Path(sidecar)
@@ -345,9 +346,16 @@ def stamp(
         raise SidecarError("not a file (it is a directory)")
     side = sidecar_path_for(parent)
 
+    # Hash BEFORE taking the lock: hashing a large parent can take minutes, far past
+    # LOCK_STALE_S, and the digest does not depend on the sidecar. The lock is then held
+    # only for the short read-modify-write below, whatever the parent's size.
+    st = parent.stat()
+    digest = hash_file(parent, algorithm)
+    after = parent.stat()
+    if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+        raise SidecarError("parent changed while it was being hashed; stamp again once it settles")
+
     with sidecar_lock(side):
-        st = parent.stat()
-        digest = hash_file(parent, algorithm)
         doc: dict = _read_doc(side) if side.exists() else {}
         old_identity = doc.get("identity") if isinstance(doc.get("identity"), dict) else {}
 

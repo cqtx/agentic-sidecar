@@ -17,7 +17,7 @@ from .core import (
     validate_file,
 )
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 __all__ = [
     "SPEC_VERSION", "SIDECAR_SUFFIX", "Finding", "LockTimeout", "SidecarError", "append_inspection", "sidecar_lock", "hash_file", "load_schema",
     "parent_path_for", "sidecar_path_for", "stamp", "validate", "validate_file",
