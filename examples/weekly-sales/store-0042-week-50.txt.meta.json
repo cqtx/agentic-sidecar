@@ -1,0 +1,113 @@
+{
+  "spec_version": "0.3.0",
+  "identity": {
+    "parent_name": "store-0042-week-50.txt",
+    "mime_type": "text/plain",
+    "size_bytes": 202,
+    "modified_at": "2026-12-18T01:50:15Z",
+    "hash": {
+      "algorithm": "sha256",
+      "value": "16d684d90685f98f13f63ac2d068ce3f43c43ea8ec045649ec37c82b448296ec"
+    },
+    "stamped_at": "2026-12-18T01:50:17Z",
+    "stamped_by": {
+      "name": "agentic-sidecar",
+      "version": "0.3.0"
+    }
+  },
+  "inspections": [],
+  "data": {
+    "report_name": "Weekly sales, store 0042",
+    "grain": "category-week",
+    "audience": "store-0042",
+    "period": {
+      "start": "2026-12-07",
+      "end": "2026-12-13"
+    },
+    "generated_at": "2026-12-14T06:00:00Z",
+    "expires_at": "2027-12-21T06:00:00Z",
+    "origin": {
+      "system": "sales-warehouse",
+      "query": "weekly_category_sales_v2"
+    },
+    "fields": [
+      {
+        "name": "category",
+        "type": "string"
+      },
+      {
+        "name": "net_sales",
+        "type": "currency",
+        "currency": "USD"
+      },
+      {
+        "name": "units",
+        "type": "integer",
+        "unit": "units"
+      },
+      {
+        "name": "avg_price",
+        "type": "currency",
+        "currency": "USD",
+        "formula": "net_sales / units"
+      },
+      {
+        "name": "shrink_rate",
+        "type": "percent",
+        "origin": {
+          "system": "inventory",
+          "query": "weekly_shrink",
+          "column": "shrink_pct"
+        }
+      }
+    ],
+    "rows": [
+      {
+        "category": "Produce",
+        "net_sales": 14820.4,
+        "units": 6210,
+        "avg_price": 2.39,
+        "shrink_rate": 0.031
+      },
+      {
+        "category": "Dairy",
+        "net_sales": 11050.15,
+        "units": 3990,
+        "avg_price": 2.77,
+        "shrink_rate": 0.012
+      },
+      {
+        "category": "Bakery",
+        "net_sales": 9340.0,
+        "units": 2875,
+        "avg_price": 3.25,
+        "shrink_rate": 0.044
+      },
+      {
+        "category": "Household",
+        "net_sales": 13000.0,
+        "units": 1460,
+        "avg_price": 8.9,
+        "shrink_rate": null
+      }
+    ],
+    "removed_fields": [
+      "gross_margin",
+      "labor_cost"
+    ],
+    "related_reports": [
+      {
+        "name": "region-west-week-50.txt",
+        "hash": {
+          "algorithm": "sha256",
+          "value": "0b011048aa2e267ba6e687ee936da5faff3090ec7da6178f6dabb62b5aba8579"
+        },
+        "relation": "same-week region rollup"
+      }
+    ],
+    "data_hash": {
+      "algorithm": "sha256",
+      "value": "fc5e0194708c468378e0e1365b432e6cc19f5c7451cee94c528926e3e4ed463e"
+    }
+  }
+}

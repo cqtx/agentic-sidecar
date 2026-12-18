@@ -1,4 +1,4 @@
-"""Command line: `sidecar validate`, `sidecar stamp`, `sidecar add-inspection`."""
+"""Command line: `sidecar validate`, `sidecar stamp`, `sidecar add-inspection`, `sidecar set-data`."""
 
 from __future__ import annotations
 
@@ -7,11 +7,23 @@ import json
 import sys
 from dataclasses import asdict
 
-from .core import HASH_ALGORITHMS, SPEC_VERSION, SidecarError, append_inspection, stamp, validate_file
+from .core import HASH_ALGORITHMS, SPEC_VERSION, SidecarError, append_inspection, set_data, stamp, validate_file
 
 
 def _err(msg: str) -> None:
     print(f"error: {msg}", file=sys.stderr)
+
+
+def _load_json(path: str):
+    """Read a JSON file (or - for stdin). Prints one line and returns None on failure."""
+    try:
+        raw = sys.stdin.read() if path == "-" else open(path, encoding="utf-8").read()
+        return json.loads(raw)
+    except json.JSONDecodeError as e:
+        _err(f"{path} is not valid JSON: {e}")
+    except OSError as e:
+        _err(f"{e.filename or path}: {e.strerror or e}")
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,6 +42,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--algorithm", choices=HASH_ALGORITHMS, default="sha256")
     s.add_argument("--mime-type")
     s.add_argument("--prune-stale", action="store_true", help="drop inspections made against an older hash")
+    s.add_argument("--data-json", metavar="PATH",
+                   help="also set the report data section from this JSON file (one parent only)")
+
+    d = sub.add_parser("set-data", help="set, replace or remove the report data section (parent not re-hashed)")
+    d.add_argument("target", help="the parent file or its sidecar")
+    d.add_argument("data", nargs="?", help="JSON file holding the data object, or - for stdin")
+    d.add_argument("--remove", action="store_true", help="remove the data section")
+    d.add_argument("--algorithm", choices=HASH_ALGORITHMS, help="hash for data_hash (default sha256)")
 
     a = sub.add_parser("add-inspection", help="append one inspection safely (locked, atomic, validated)")
     a.add_argument("target", help="the parent file or its sidecar")
@@ -58,15 +78,42 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if failed else 0
 
     if args.cmd == "stamp":
+        data = None
+        if args.data_json:
+            if len(args.parents) != 1:
+                _err("--data-json takes exactly one parent")
+                return 1
+            data = _load_json(args.data_json)
+            if data is None:
+                return 1
         failed = False
         for parent in args.parents:  # one bad path must not stop the batch
             try:
-                side, _ = stamp(parent, args.algorithm, mime_type=args.mime_type, prune_stale=args.prune_stale)
+                side, _ = stamp(parent, args.algorithm, mime_type=args.mime_type, prune_stale=args.prune_stale,
+                                data=data)
                 print(f"stamped {side}")
             except (OSError, SidecarError) as e:
                 failed = True
                 _err(f"{parent}: {e.strerror or e}" if isinstance(e, OSError) else f"{parent}: {e}")
         return 1 if failed else 0
+
+    if args.cmd == "set-data":
+        if args.remove == (args.data is not None):
+            _err("give a data JSON file, or --remove")
+            return 1
+        data = None if args.remove else _load_json(args.data)
+        if data is None and not args.remove:
+            return 1
+        try:
+            side, _ = set_data(args.target, data, args.algorithm)
+        except OSError as e:
+            _err(f"{e.filename or args.target}: {e.strerror or e}")
+            return 1
+        except SidecarError as e:
+            _err(str(e))
+            return 1
+        print(f"{'removed data from' if args.remove else 'set data on'} {side}")
+        return 0
 
     try:
         raw = sys.stdin.read() if args.inspection == "-" else open(args.inspection, encoding="utf-8").read()

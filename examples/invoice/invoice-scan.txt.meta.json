@@ -1,5 +1,5 @@
 {
-  "spec_version": "0.2.1",
+  "spec_version": "0.2.2",
   "identity": {
     "parent_name": "invoice-scan.txt",
     "mime_type": "text/plain",
