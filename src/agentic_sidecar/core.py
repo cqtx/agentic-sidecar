@@ -351,7 +351,11 @@ def _check_data(doc: dict, sidecar: Path | None, mode: CheckParent) -> list[Find
     algo, expected = data["data_hash"]["algorithm"], data["data_hash"]["value"]
     if "rows" in data:
         out += _check_rows(data["rows"], fields, removed, ["data", "rows"])
-        if hash_rows(data["rows"], algo) != expected:
+        try:  # sidecars are untrusted input: a crafted row must give a finding, not a crash (#10)
+            actual = hash_rows(data["rows"], algo)
+        except (TypeError, ValueError) as e:
+            return out + [Finding("error", "data-hash", "/data/rows", f"rows cannot be canonicalized: {e}")]
+        if actual != expected:
             out.append(Finding("error", "data-hash", "/data/data_hash/value",
                                "rows do not match data_hash; they changed after the hash was taken"))
         return out
@@ -371,13 +375,30 @@ def _check_data(doc: dict, sidecar: Path | None, mode: CheckParent) -> list[Find
     if mode == "full":  # hashing and parsing a large file is a maintainer/CI job, like the parent hash
         if hash_file(target, algo) != expected:
             return out + [Finding("error", "data-hash", "/data/data_hash/value", f"{algo} of {ref['path']} does not match")]
-        rows = _read_data_file(target, ref["format"], fields)
+        try:
+            rows = _read_data_file(target, ref["format"], fields)
+        except (UnicodeDecodeError, csv.Error) as e:
+            return out + [Finding("error", "data-file", "/data/file/path", f"cannot read {ref['path']}: {e}")]
         if rows is not None:
             out += _check_rows(rows, fields, removed, ["data", "file", "path"])
             if "row_count" in ref and len(rows) != ref["row_count"]:
                 out.append(Finding("error", "data-file", "/data/file/row_count",
                                    f"file has {len(rows)} rows, sidecar says {ref['row_count']}"))
     return out
+
+
+def _count_rows(path: Path, fmt: str | None) -> int | None:
+    """Rows in a jsonl/csv file. CSV is counted with a parser: a quoted cell may hold newlines (#10)."""
+    try:
+        if fmt == "jsonl":
+            with open(path, "rb") as fh:
+                return sum(1 for line in fh if line.strip())
+        if fmt == "csv":
+            with open(path, encoding="utf-8", newline="") as fh:
+                return max(sum(1 for r in csv.reader(fh) if r) - 1, 0)
+    except (UnicodeDecodeError, csv.Error) as e:
+        raise SidecarError(f"cannot read data file {path.name}: {e}") from None
+    return None
 
 
 def _read_data_file(path: Path, fmt: str, fields: dict[str, dict]) -> list | None:
@@ -650,10 +671,9 @@ def prepare_data(data: dict, folder: str | os.PathLike, algorithm: str | None = 
             raise SidecarError(f"data file not found: {ref['path']}")
         digest = hash_file(target, algo)
         ref["size_bytes"] = target.stat().st_size
-        if ref.get("format") in ("jsonl", "csv"):
-            with open(target, "rb") as fh:
-                lines = sum(1 for line in fh if line.strip())
-            ref["row_count"] = lines - (1 if ref["format"] == "csv" and lines else 0)
+        ref["row_count"] = _count_rows(target, ref.get("format"))
+        if ref["row_count"] is None:
+            del ref["row_count"]
     else:
         raise SidecarError("data needs either rows or file")
     if given and given.get("algorithm") == algo and given.get("value") not in (None, digest):

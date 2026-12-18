@@ -286,3 +286,25 @@ def test_cli_set_data_and_stamp_flag(pair, tmp_path, capsys):
     f.write_text(json.dumps(small_data(rows=[{"nope": 1}])))
     assert main(["set-data", str(parent), str(f)]) == 1
     assert "not a declared field" in capsys.readouterr().err
+
+
+# ---- #10: untrusted rows must give findings, not crashes ----------------------
+
+@pytest.mark.parametrize("bad", ["\ud800", float("nan")])
+def test_uncanonicalizable_rows_are_a_finding(tmp_path, store, bad):
+    store["data"]["rows"][0]["category"] = bad
+    side = tmp_path / STORE.name
+    side.write_text(json.dumps(store))  # writes \ud800 escaped, NaN as a bare literal
+    assert "data-hash" in codes(validate_file(side), "error")
+
+
+def test_csv_row_count_handles_quoted_newlines(tmp_path):
+    parent = tmp_path / "r.pdf"
+    parent.write_bytes(b"x")
+    (tmp_path / "d.csv").write_text('store,sales\n"1\nnorth",2.5\n2,3\n')
+    data = small_data()
+    del data["rows"]
+    data["file"] = {"path": "d.csv", "format": "csv"}
+    side, doc = stamp(parent, data=data)
+    assert doc["data"]["file"]["row_count"] == 2
+    assert codes(validate_file(side, "full"), "error") == []
