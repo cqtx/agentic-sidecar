@@ -1,0 +1,4 @@
+INVOICE #48291
+Date: 2026-12-15
+Bill to: Jane Example
+Total: 1,250.00 USD

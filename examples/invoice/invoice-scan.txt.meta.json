@@ -1,0 +1,130 @@
+{
+  "$schema": "https://agentic-sidecar.invalid/schema/0.2.0/sidecar.schema.json",
+  "spec_version": "0.2.0",
+  "identity": {
+    "parent_name": "invoice-scan.txt",
+    "mime_type": "text/plain",
+    "size_bytes": 74,
+    "modified_at": "2026-12-15T14:22:00Z",
+    "hash": {
+      "algorithm": "sha256",
+      "value": "4f75672a7bf369e49483500eb5e458f722a0ce6a43dd489c87573651e133ce7c"
+    },
+    "stamped_at": "2026-12-18T00:14:17Z",
+    "stamped_by": {
+      "name": "agentic-sidecar",
+      "version": "0.2.0"
+    }
+  },
+  "inspections": [
+    {
+      "id": "ocr-2026-12-17",
+      "inspector": {
+        "name": "tesseract",
+        "version": "5.4.1"
+      },
+      "created_at": "2026-12-17T16:00:00Z",
+      "parent_hash": "4f75672a7bf369e49483500eb5e458f722a0ce6a43dd489c87573651e133ce7c",
+      "content": {
+        "language": "en",
+        "excerpts": [
+          {
+            "anchor": "line-1",
+            "byte_range": [
+              0,
+              14
+            ],
+            "text": "INVOICE #48291",
+            "source": "ocr",
+            "metrics": {
+              "ocr_mean_word_confidence": 0.96
+            }
+          },
+          {
+            "anchor": "line-3",
+            "text": "Bill to: [REDACTED:name]",
+            "redacted": true,
+            "source": "ocr",
+            "metrics": {
+              "ocr_mean_word_confidence": 0.91
+            }
+          }
+        ]
+      },
+      "metrics": {
+        "ocr_mean_page_confidence": 0.94
+      }
+    },
+    {
+      "id": "llm-pass-1",
+      "inspector": {
+        "name": "sidecar-describer",
+        "version": "0.1.0"
+      },
+      "model": {
+        "name": "claude-sonnet-5-5"
+      },
+      "created_at": "2026-12-17T16:02:00Z",
+      "parent_hash": "4f75672a7bf369e49483500eb5e458f722a0ce6a43dd489c87573651e133ce7c",
+      "content": {
+        "language": "en",
+        "document_type": "invoice",
+        "summary": "Invoice 48291 dated 2026-12-15. One recipient (redacted). Total 1,250.00 USD."
+      },
+      "semantic": {
+        "tags": [
+          "invoice",
+          "finance"
+        ],
+        "domain": "accounting",
+        "urgency": "normal",
+        "entities": [
+          {
+            "type": "invoice_number",
+            "value": "48291",
+            "anchor": "line-1",
+            "source": "model"
+          },
+          {
+            "type": "total",
+            "value": "1250.00 USD",
+            "anchor": "line-4",
+            "source": "model"
+          }
+        ]
+      },
+      "freeform": {
+        "notes": "type: invoice\nstatus: unknown (no paid stamp seen)\ncurrency: USD",
+        "embeddings": [
+          {
+            "model": {
+              "name": "example-embed",
+              "version": "1"
+            },
+            "dimensions": 4,
+            "dtype": "float32",
+            "of": "summary",
+            "vector": [
+              0.12,
+              -0.03,
+              0.44,
+              0.08
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "container": {
+    "native_metadata": [],
+    "source": "tool"
+  },
+  "privacy": {
+    "contains_pii": true,
+    "redaction_policy": "mask",
+    "pii_categories": [
+      "name",
+      "financial"
+    ]
+  }
+}
