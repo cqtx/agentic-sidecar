@@ -1,6 +1,6 @@
-# Guide: Why the v0.2 sidecar is shaped this way
+# Guide: Why the sidecar is shaped this way
 
-Short notes on each design choice, for later reference. Spec: [`../spec/sidecar-spec-v0.2.md`](../spec/sidecar-spec-v0.2.md).
+Short notes on each design choice, for later reference. Spec: [`../spec/sidecar-spec-v0.4.md`](../spec/sidecar-spec-v0.4.md).
 
 ## 1. Never write into the parent
 Any byte you change in the parent changes its hash. A back-pointer in EXIF/XMP/PDF properties would make every sidecar stale the moment it was linked. Pairing is done by file name only.
@@ -41,3 +41,14 @@ An `.xmp` sidecar is read by software that only displays it. An agent sidecar is
 
 ## 10. One write protocol for every writer
 Appending a pass means rewriting the whole JSON file. Two inspectors, or an inspector and a re-stamp, can each read the old file and the last writer silently drops the other's change. The fix is the classic one: an exclusive lock file (`O_EXCL` is atomic on every OS and needs no extra library), re-read inside the lock, then temp-file + rename. Readers never lock, because rename is atomic. A lock older than 60 s is assumed abandoned so a crash can't block a folder forever.
+
+## 11. One file per purpose (0.4)
+File context and report data are different jobs with different writers, readers and lifetimes, so each gets its own file, schema and version. The purpose is in the name (`.meta.json`, `.report.json`), so finding the right one is a file lookup, and a new purpose later doesn't touch the existing formats. Neither file points at the other: a pointer would have to be kept in sync.
+
+## 12. `inspect` does only the basics
+Real needs vary (OCR, transcription, CAD, medical images), so the tool fills in what every file has and leaves the rest to your own tools through `add-inspection`. Three choices follow from "never give a false impression":
+- It reads the file before stamping it. A failed read leaves the old hash in place, and the sidecar keeps showing as stale.
+- It leaves out what it can't know, such as the time zone of a photo's capture time, or whether a file holds personal data.
+- It says what it covered ("start of pages 1-5 of 40"), so an agent knows when to open the file.
+
+The AI pass is off by default because it sends the file to an outside service and costs money.

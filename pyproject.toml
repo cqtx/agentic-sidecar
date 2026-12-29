@@ -4,15 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentic-sidecar"
-version = "0.3.0"
-description = "Reference validator and stamper for the Agentic Sidecar spec v0.3"
+version = "0.4.0"
+description = "Reference tools for the Agentic Sidecar spec v0.4: inspect, stamp, validate"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["jsonschema[format-nongpl]>=4.23"]
 
 [project.optional-dependencies]
 blake3 = ["blake3>=1.0"]
-dev = ["pytest>=8", "blake3>=1.0"]
+inspect = ["pillow>=10.1", "pypdf>=5.0"]
+ai = ["agentic-sidecar[inspect]", "anthropic>=2.0"]
+dev = ["pytest>=8", "blake3>=1.0", "agentic-sidecar[ai]"]
 
 [project.scripts]
 sidecar = "agentic_sidecar.cli:main"

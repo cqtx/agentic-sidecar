@@ -1,4 +1,9 @@
-"""Reference implementation for Agentic Sidecar spec v0.3 (reads 0.2 files too)."""
+"""Reference implementation for Agentic Sidecar spec v0.4.
+
+Two sidecars, one job each:
+  <parent>.meta.json    what the file is (identity, container, privacy, inspections)
+  <parent>.report.json  the rows behind a report (its own schema, parent hash and privacy record)
+"""
 
 from __future__ import annotations
 
@@ -13,19 +18,21 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from functools import cache
 from importlib import resources
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Literal
 
 from jsonschema import Draft202012Validator
 
-SPEC_VERSION = "0.3.0"     # what a sidecar with a data section declares
-BASE_SPEC_VERSION = "0.2.2"  # what a sidecar without one declares, so 0.2 readers still accept it
-TOOL_VERSION = "0.3.0"
+SPEC_VERSION = "0.4.0"         # the spec document
+META_SPEC_VERSION = "0.2.2"    # format of .meta.json, unchanged since 0.2.2
+REPORT_SPEC_VERSION = "0.4.0"  # format of .report.json
+TOOL_VERSION = "0.4.0"
 SIDECAR_SUFFIX = ".meta.json"
+REPORT_SUFFIX = ".report.json"
 LOCK_SUFFIX = ".lock"
-SCHEMA_ID = "urn:agentic-sidecar:schema:0.3"  # identifier only, never fetched
-SCHEMA_FILE = "schema/sidecar-0.3.schema.json"  # accepts 0.2.x and 0.3.x
+SCHEMA_FILES = {"meta": "schema/meta-0.2.schema.json", "report": "schema/report-0.4.schema.json"}
 LEGACY_SCHEMA_URLS = {  # written by 0.2.0 stamps; unfetchable while the repo is private
     "https://raw.githubusercontent.com/cqtx/agentic-sidecar/v0.2.0/src/agentic_sidecar/schema/sidecar-0.2.0.schema.json",
 }
@@ -35,9 +42,11 @@ LOCK_WAIT_S = 10.0   # how long a writer waits for another writer
 LOCK_STALE_S = 60.0  # a lock older than this is assumed abandoned (crashed writer)
 MTIME_TOLERANCE_S = 2.0  # FAT/exFAT store mtime with 2 s resolution
 CHUNK = 1 << 20
-DATA_FORMATS = ("jsonl", "csv", "parquet")
+LEGACY_DATA_MESSAGE = ("report data moved to its own file in 0.4; run `sidecar split` on this sidecar to create "
+                       "the .report.json")
 
 CheckParent = Literal["none", "quick", "full"]
+Kind = Literal["meta", "report"]
 
 
 # --------------------------------------------------------------------------- paths
@@ -48,11 +57,25 @@ def sidecar_path_for(parent: str | os.PathLike) -> Path:
     return p.with_name(p.name + SIDECAR_SUFFIX)
 
 
+def report_path_for(parent: str | os.PathLike) -> Path:
+    """report.pdf -> report.pdf.report.json"""
+    p = Path(parent)
+    return p.with_name(p.name + REPORT_SUFFIX)
+
+
 def parent_path_for(sidecar: str | os.PathLike) -> Path:
     s = Path(sidecar)
-    if not s.name.endswith(SIDECAR_SUFFIX) or s.name == SIDECAR_SUFFIX:
-        raise ValueError(f"not a sidecar name: {s.name}")
-    return s.with_name(s.name[: -len(SIDECAR_SUFFIX)])
+    for suffix in (SIDECAR_SUFFIX, REPORT_SUFFIX):
+        if s.name.endswith(suffix) and s.name != suffix:
+            return s.with_name(s.name[: -len(suffix)])
+    raise ValueError(f"not a sidecar name: {s.name}")
+
+
+def kind_of(doc: dict, sidecar: str | os.PathLike | None = None) -> Kind:
+    """The file name decides. Without a path, only a report sidecar has fields and no inspections."""
+    if sidecar is not None:
+        return "report" if Path(sidecar).name.endswith(REPORT_SUFFIX) else "meta"
+    return "report" if "fields" in doc and "inspections" not in doc else "meta"
 
 
 # --------------------------------------------------------------------------- hashing
@@ -134,21 +157,16 @@ def hash_rows(rows: list, algorithm: str = "sha256") -> str:
 
 # --------------------------------------------------------------------------- schema
 
-def load_schema() -> dict:
-    text = resources.files("agentic_sidecar").joinpath(SCHEMA_FILE).read_text("utf-8")
+def load_schema(kind: Kind = "meta") -> dict:
+    text = resources.files("agentic_sidecar").joinpath(SCHEMA_FILES[kind]).read_text("utf-8")
     return json.loads(text)
 
 
-_validator: Draft202012Validator | None = None
-
-
-def _schema_validator() -> Draft202012Validator:
-    global _validator
-    if _validator is None:
-        schema = load_schema()
-        Draft202012Validator.check_schema(schema)
-        _validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
-    return _validator
+@cache
+def _schema_validator(kind: Kind) -> Draft202012Validator:
+    schema = load_schema(kind)
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
 
 
 # --------------------------------------------------------------------------- findings
@@ -184,7 +202,7 @@ def validate(
     sidecar_path: str | os.PathLike | None = None,
     check_parent: CheckParent = "none",
 ) -> list[Finding]:
-    """Validate a parsed sidecar. Errors mean invalid or stale; warnings are advice.
+    """Validate a parsed sidecar of either kind. Errors mean invalid or stale; warnings are advice.
 
     check_parent:
       none  - sidecar only, no parent access (what most agents should do).
@@ -192,25 +210,36 @@ def validate(
       full  - also recompute the parent hash (maintainer/CI use).
     """
     findings: list[Finding] = []
+    kind = kind_of(doc, sidecar_path)
+    if kind == "meta" and "data" in doc:
+        return [Finding("error", "legacy-data", "/data", LEGACY_DATA_MESSAGE)]
 
-    schema_errors = sorted(_schema_validator().iter_errors(doc), key=lambda e: list(e.absolute_path))
+    schema_errors = sorted(_schema_validator(kind).iter_errors(doc), key=lambda e: list(e.absolute_path))
     for e in schema_errors:
         findings.append(Finding("error", "schema", _ptr(e.absolute_path), e.message))
     if schema_errors:
         return findings  # semantic checks assume a schema-valid document
 
     identity = doc["identity"]
-    current_hash = identity["hash"]["value"]
     sidecar = Path(sidecar_path) if sidecar_path is not None else None
 
     # naming rule
     if sidecar is not None:
-        expected = identity["parent_name"] + SIDECAR_SUFFIX
+        expected = identity["parent_name"] + (REPORT_SUFFIX if kind == "report" else SIDECAR_SUFFIX)
         if sidecar.name != expected:
             findings.append(Finding("error", "naming", "/identity/parent_name",
                                     f"sidecar file is '{sidecar.name}', expected '{expected}'"))
 
-    # inspections
+    findings += _check_report(doc, sidecar, check_parent) if kind == "report" else _check_meta(doc, sidecar)
+
+    if check_parent != "none":
+        findings += _check_parent(identity, sidecar, check_parent)
+    return findings
+
+
+def _check_meta(doc: dict, sidecar: Path | None) -> list[Finding]:
+    findings: list[Finding] = []
+    current_hash = doc["identity"]["hash"]["value"]
     seen: set[str] = set()
     privacy = doc.get("privacy")
     any_excerpt_text = False
@@ -248,13 +277,6 @@ def validate(
     if privacy and privacy["contains_pii"] and privacy["redaction_policy"] == "none" and any_excerpt_text:
         findings.append(Finding("warning", "privacy", "/privacy/redaction_policy",
                                 "parent contains PII and excerpts are stored unredacted"))
-
-    if "data" in doc:
-        findings += _check_data(doc, sidecar, check_parent)
-
-    # parent checks
-    if check_parent != "none":
-        findings += _check_parent(identity, sidecar, check_parent)
 
     return findings
 
@@ -312,18 +334,29 @@ def _check_rows(rows: Iterable[Any], fields: dict[str, dict], removed: set[str],
     return out
 
 
-def _check_data(doc: dict, sidecar: Path | None, mode: CheckParent) -> list[Finding]:
-    data = doc["data"]
+def _check_sibling(identity: dict, sidecar: Path) -> list[Finding]:
+    """The two sidecars are independent, but if both exist they should describe the same parent version."""
+    meta = sidecar.with_name(identity["parent_name"] + SIDECAR_SUFFIX)
+    try:
+        other = json.loads(meta.read_text("utf-8"))["identity"]["hash"]
+        same = other["algorithm"] != identity["hash"]["algorithm"] or other["value"] == identity["hash"]["value"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []  # no meta.json, or a broken one: that is its own validation's problem
+    return [] if same else [Finding("warning", "version-mismatch", "/identity/hash/value",
+                                    f"{meta.name} describes another version of the parent than these rows")]
+
+
+def _check_report(data: dict, sidecar: Path | None, mode: CheckParent) -> list[Finding]:
     out: list[Finding] = []
     fields: dict[str, dict] = {}
     for j, fld in enumerate(data["fields"]):
-        p = ["data", "fields", j]
+        p = ["fields", j]
         if fld["name"] in fields:
             out.append(Finding("error", "data-field", _ptr(p + ["name"]), f"field '{fld['name']}' repeats"))
         fields[fld["name"]] = fld
-    removed = set(data.get("removed_fields", []))
+    removed = set(data["privacy"]["removed_fields"])
     for j, fld in enumerate(data["fields"]):
-        p = ["data", "fields", j]
+        p = ["fields", j]
         if fld["name"] in removed:
             out.append(Finding("error", "data-privacy", _ptr(p + ["name"]),
                                f"'{fld['name']}' is declared but also listed in removed_fields"))
@@ -332,57 +365,59 @@ def _check_data(doc: dict, sidecar: Path | None, mode: CheckParent) -> list[Find
             out.append(Finding("error", "data-field", _ptr(p + ["currency_field"]),
                                f"currency_field '{cf}' must name a declared string field"))
         if fld.get("pii"):
-            privacy = doc.get("privacy")
-            if not privacy or not privacy["contains_pii"]:
+            if not data["privacy"]["contains_pii"]:
                 out.append(Finding("error", "data-privacy", _ptr(p + ["pii"]),
                                    "field holds personal data but privacy.contains_pii is not true"))
 
+    if sidecar is not None:
+        out += _check_sibling(data["identity"], sidecar)
+
     if "period" in data and data["period"]["start"] > data["period"]["end"]:
-        out.append(Finding("error", "data-period", "/data/period", "start is after end"))
+        out.append(Finding("error", "data-period", "/period", "start is after end"))
     if "expires_at" in data and _parse_ts(data["expires_at"]) < datetime.now(timezone.utc):
-        out.append(Finding("warning", "data-expired", "/data/expires_at",
+        out.append(Finding("warning", "data-expired", "/expires_at",
                            "the numbers may be out of date; regenerate the data"))
 
     for j, rel in enumerate(data.get("related_reports", [])):
         if not _safe_relpath(rel["name"]):
-            out.append(Finding("error", "data-related", _ptr(["data", "related_reports", j, "name"]),
+            out.append(Finding("error", "data-related", _ptr(["related_reports", j, "name"]),
                                "must be a relative path without '..'"))
 
     algo, expected = data["data_hash"]["algorithm"], data["data_hash"]["value"]
     if "rows" in data:
-        out += _check_rows(data["rows"], fields, removed, ["data", "rows"])
+        out += _check_rows(data["rows"], fields, removed, ["rows"])
         try:  # sidecars are untrusted input: a crafted row must give a finding, not a crash (#10)
             actual = hash_rows(data["rows"], algo)
         except (TypeError, ValueError) as e:
-            return out + [Finding("error", "data-hash", "/data/rows", f"rows cannot be canonicalized: {e}")]
+            return out + [Finding("error", "data-hash", "/rows", f"rows cannot be canonicalized: {e}")]
         if actual != expected:
-            out.append(Finding("error", "data-hash", "/data/data_hash/value",
+            out.append(Finding("error", "data-hash", "/data_hash/value",
                                "rows do not match data_hash; they changed after the hash was taken"))
         return out
 
     ref = data["file"]
     if not _safe_relpath(ref["path"]):
-        out.append(Finding("error", "data-file", "/data/file/path", "must be a relative path inside the sidecar folder"))
+        out.append(Finding("error", "data-file", "/file/path", "must be a relative path inside the sidecar folder"))
         return out
     if sidecar is None:
         return out
     target = sidecar.parent / ref["path"]
     if not target.is_file():
-        return out + [Finding("error", "data-file", "/data/file/path", f"file not found: {ref['path']}")]
+        return out + [Finding("error", "data-file", "/file/path", f"file not found: {ref['path']}")]
     if target.stat().st_size != ref["size_bytes"]:
-        return out + [Finding("error", "data-file", "/data/file/size_bytes",
+        return out + [Finding("error", "data-file", "/file/size_bytes",
                               f"file is {target.stat().st_size} bytes, sidecar says {ref['size_bytes']}")]
     if mode == "full":  # hashing and parsing a large file is a maintainer/CI job, like the parent hash
         if hash_file(target, algo) != expected:
-            return out + [Finding("error", "data-hash", "/data/data_hash/value", f"{algo} of {ref['path']} does not match")]
+            return out + [Finding("error", "data-hash", "/data_hash/value", f"{algo} of {ref['path']} does not match")]
         try:
             rows = _read_data_file(target, ref["format"], fields)
         except (UnicodeDecodeError, csv.Error) as e:
-            return out + [Finding("error", "data-file", "/data/file/path", f"cannot read {ref['path']}: {e}")]
+            return out + [Finding("error", "data-file", "/file/path", f"cannot read {ref['path']}: {e}")]
         if rows is not None:
-            out += _check_rows(rows, fields, removed, ["data", "file", "path"])
+            out += _check_rows(rows, fields, removed, ["file", "path"])
             if "row_count" in ref and len(rows) != ref["row_count"]:
-                out.append(Finding("error", "data-file", "/data/file/row_count",
+                out.append(Finding("error", "data-file", "/file/row_count",
                                    f"file has {len(rows)} rows, sidecar says {ref['row_count']}"))
     return out
 
@@ -474,7 +509,7 @@ def _check_parent(identity: dict, sidecar: Path | None, mode: CheckParent) -> li
         if actual != identity["hash"]["value"]:
             out.append(Finding("error", "stale", "/identity/hash/value", f"{algo} of parent does not match"))
         else:
-            out = [Finding("warning", "metadata-drift", f.path, f.message + " (hash matches; re-stamp to refresh)")
+            out = [Finding("warning", "metadata-drift", f.path, f.message + " (hash matches: same content, only copied or touched)")
                    for f in out]
     return out
 
@@ -560,6 +595,42 @@ def _as_sidecar(path: str | os.PathLike) -> Path:
     return p if p.name.endswith(SIDECAR_SUFFIX) else sidecar_path_for(p)
 
 
+def _as_parent(path: str | os.PathLike) -> Path:
+    """Accept either sidecar in place of its parent, as long as that parent exists."""
+    p = Path(path)
+    try:
+        parent = parent_path_for(p)
+    except ValueError:
+        return p
+    return parent if parent.exists() else p
+
+
+def _refuse_invalid(doc: dict, side: Path) -> None:
+    errors = [f for f in validate(doc, side) if f.level == "error"]
+    if errors:
+        raise SidecarError("result would be invalid: " + "; ".join(f"{f.path or '/'}: {f.message}" for f in errors))
+
+
+def _identify(parent: Path, algorithm: str, stamped_by: dict | None = None) -> dict:
+    """Hash the parent and build its identity block. Slow for a large file, so call it BEFORE taking a
+    lock: hashing can run far past LOCK_STALE_S, and the digest does not depend on the sidecar."""
+    if parent.is_dir():
+        raise SidecarError("not a file (it is a directory)")
+    st = parent.stat()
+    digest = hash_file(parent, algorithm)
+    after = parent.stat()
+    if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+        raise SidecarError("parent changed while it was being hashed; try again once it settles")
+    return {
+        "parent_name": parent.name,
+        "size_bytes": st.st_size,
+        "modified_at": _iso(st.st_mtime),
+        "hash": {"algorithm": algorithm, "value": digest},
+        "stamped_at": _iso(time.time()),
+        "stamped_by": stamped_by or {"name": "agentic-sidecar", "version": TOOL_VERSION},
+    }
+
+
 # --------------------------------------------------------------------------- stamping (maintainer side)
 
 def stamp(
@@ -568,44 +639,26 @@ def stamp(
     stamped_by: dict | None = None,
     mime_type: str | None = None,
     prune_stale: bool = False,
-    data: dict | None = None,
 ) -> tuple[Path, dict]:
-    """Create or refresh a sidecar's identity block. This is the external tool's job, not the agent's.
+    """Create or refresh a meta sidecar's identity block. This is the external tool's job, not the agent's.
 
-    Inspections and an existing data section are kept; inspections made against an old hash become
-    stale (or are removed with prune_stale). Pass data to set the data section in the same write.
+    Inspections are kept; those made against an old hash become stale (or are removed with prune_stale).
+    Container facts are dropped when the hash changes: they carry no parent_hash, so they could not
+    show as stale. A report sidecar is never touched: its rows belong to the version they were cut for.
     """
     parent = Path(parent)
-    if parent.is_dir():
-        raise SidecarError("not a file (it is a directory)")
     side = sidecar_path_for(parent)
-    if data is not None:
-        data = prepare_data(data, side.parent)
+    fresh = _identify(parent, algorithm, stamped_by)
 
-    # Hash BEFORE taking the lock: hashing a large parent can take minutes, far past
-    # LOCK_STALE_S, and the digest does not depend on the sidecar. The lock is then held
-    # only for the short read-modify-write below, whatever the parent's size.
-    st = parent.stat()
-    digest = hash_file(parent, algorithm)
-    after = parent.stat()
-    if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
-        raise SidecarError("parent changed while it was being hashed; stamp again once it settles")
-
-    with sidecar_lock(side):
+    with sidecar_lock(side):  # held only for this short read-modify-write
         doc: dict = _read_doc(side) if side.exists() else {}
+        if "data" in doc:
+            raise SidecarError(LEGACY_DATA_MESSAGE)
         old_identity = doc.get("identity") if isinstance(doc.get("identity"), dict) else {}
-
-        identity = {"parent_name": parent.name}
         mime = mime_type or old_identity.get("mime_type")
-        if mime:
-            identity["mime_type"] = mime
-        identity.update({
-            "size_bytes": st.st_size,
-            "modified_at": _iso(st.st_mtime),
-            "hash": {"algorithm": algorithm, "value": digest},
-            "stamped_at": _iso(datetime.now(timezone.utc).timestamp()),
-            "stamped_by": stamped_by or {"name": "agentic-sidecar", "version": TOOL_VERSION},
-        })
+        identity = {"parent_name": fresh.pop("parent_name"), **({"mime_type": mime} if mime else {}), **fresh}
+        digest = identity["hash"]["value"]
+
         inspections = doc.get("inspections", [])
         if prune_stale:
             inspections = [i for i in inspections if i.get("parent_hash") == digest]
@@ -613,36 +666,22 @@ def stamp(
         new_doc: dict = {}
         if doc.get("$schema") and doc["$schema"] not in LEGACY_SCHEMA_URLS:
             new_doc["$schema"] = doc["$schema"]  # keep a user's own editor hint
-        new_doc.update({"spec_version": BASE_SPEC_VERSION, "identity": identity})
-        for key in ("container", "privacy"):
-            if key in doc:
-                new_doc[key] = doc[key]
+        new_doc.update({"spec_version": META_SPEC_VERSION, "identity": identity})
+        if "container" in doc and (old_identity.get("hash") or {}).get("value") == digest:
+            new_doc["container"] = doc["container"]
+        if "privacy" in doc:
+            new_doc["privacy"] = doc["privacy"]
         new_doc["inspections"] = inspections
-        if data is not None or "data" in doc:
-            new_doc["data"] = data if data is not None else doc["data"]
         if "extensions" in doc:
             new_doc["extensions"] = doc["extensions"]
-        _set_version(new_doc)
-
-        if data is not None:
-            _refuse_invalid(new_doc, side)
         _atomic_write(side, new_doc)
     return side, new_doc
 
 
-# --------------------------------------------------------------------------- report data (v0.3)
+# --------------------------------------------------------------------------- report data (<parent>.report.json)
 
-def _set_version(doc: dict) -> None:
-    """Declare the lowest version that describes the file, so 0.2 readers keep working
-    on sidecars that do not use the 0.3 data section."""
-    doc["spec_version"] = SPEC_VERSION if "data" in doc else BASE_SPEC_VERSION
-
-
-def _refuse_invalid(doc: dict, side: Path) -> None:
-    errors = [f for f in validate(doc, side) if f.level == "error"]
-    if errors:
-        raise SidecarError("result would be invalid: " + "; ".join(f"{f.path or '/'}: {f.message}" for f in errors))
-
+REPORT_KEYS = ("privacy", "report_name", "grain", "period", "generated_at", "expires_at", "origin", "fields",
+               "rows", "file", "data_hash", "related_reports", "extensions")
 
 def prepare_data(data: dict, folder: str | os.PathLike, algorithm: str | None = None) -> dict:
     """Fill in data_hash (and, for a file, size_bytes and row_count) so writers don't compute them by hand.
@@ -665,7 +704,7 @@ def prepare_data(data: dict, folder: str | os.PathLike, algorithm: str | None = 
     elif isinstance(data.get("file"), dict) and isinstance(data["file"].get("path"), str):
         ref = data["file"]
         if not _safe_relpath(ref["path"]):
-            raise SidecarError("data.file.path must be a relative path inside the sidecar folder")
+            raise SidecarError("file.path must be a relative path inside the sidecar folder")
         target = Path(folder) / ref["path"]
         if not target.is_file():
             raise SidecarError(f"data file not found: {ref['path']}")
@@ -682,30 +721,76 @@ def prepare_data(data: dict, folder: str | os.PathLike, algorithm: str | None = 
     return data
 
 
-def set_data(target: str | os.PathLike, data: dict | None, algorithm: str | None = None) -> tuple[Path, dict]:
-    """Set, replace or (data=None) remove a sidecar's data section, without re-hashing the parent.
+def _report_doc(identity: dict, body: dict) -> dict:
+    doc: dict = {"$schema": body["$schema"]} if "$schema" in body else {}
+    doc.update({"spec_version": REPORT_SPEC_VERSION, "identity": identity})
+    doc.update({k: body[k] for k in REPORT_KEYS if k in body})
+    doc.update({k: v for k, v in body.items() if k not in doc})  # unknown keys stay, so validation names them
+    return doc
 
-    Report data usually refreshes more often than the parent. Same write protocol as every writer:
-    hash first, then lock, re-read, validate, atomic swap.
+
+def set_report(target: str | os.PathLike, report: dict, algorithm: str = "sha256") -> tuple[Path, dict]:
+    """Create or replace <parent>.report.json. Fills in identity (hashing the parent) and data_hash.
+
+    target is the parent file or its report sidecar. The meta sidecar is not needed and not touched.
+    If the input carries an identity (an edited copy of an existing report sidecar), its hash must match
+    the parent: otherwise the rows were cut for another version of the report.
+    """
+    parent = _as_parent(target)
+    side = report_path_for(parent)
+    body = prepare_data(report, side.parent, algorithm)
+    given = body.pop("identity", None)
+    body.pop("spec_version", None)
+    if given is not None:
+        old = given.get("hash") if isinstance(given, dict) else None
+        if not isinstance(old, dict) or old.get("algorithm") not in HASH_ALGORITHMS:
+            raise SidecarError("identity in the input has no usable hash; leave identity out to have it filled in")
+        algorithm = old["algorithm"]
+    identity = _identify(parent, algorithm)
+    if given is not None and given["hash"].get("value") != identity["hash"]["value"]:
+        raise SidecarError("the input was made for another version of the parent (identity.hash differs). "
+                           "Regenerate the rows, or remove identity if they do belong to the current file")
+    doc = _report_doc(identity, body)
+    _refuse_invalid(doc, side)
+    with sidecar_lock(side):
+        _atomic_write(side, doc)
+    return side, doc
+
+
+def split_legacy(target: str | os.PathLike, audience: str | None = None) -> tuple[Path, Path]:
+    """Move a 0.3 sidecar's data section into <parent>.report.json. Returns (meta path, report path).
+
+    The report keeps the parent hash the 0.3 sidecar had. The parent is not re-hashed: if it changed
+    since, both files must go on showing as stale.
     """
     side = _as_sidecar(target)
-    prepared = prepare_data(data, side.parent, algorithm) if data is not None else None
-    with sidecar_lock(side):
-        if not side.exists():
-            raise SidecarError(f"{side.name} does not exist; run `sidecar stamp` on the parent first")
+    if not side.exists():
+        raise SidecarError(f"{side.name} does not exist")
+    report = report_path_for(parent_path_for(side))
+    with sidecar_lock(side), sidecar_lock(report):
         doc = _read_doc(side)
-        rebuilt: dict = {}
-        for key, value in doc.items():  # keep key order, put data before extensions
-            if key == "extensions" and prepared is not None:
-                rebuilt["data"] = prepared
-            if key != "data":
-                rebuilt[key] = value
-        if prepared is not None and "data" not in rebuilt:
-            rebuilt["data"] = prepared
-        _set_version(rebuilt)
-        _refuse_invalid(rebuilt, side)
-        _atomic_write(side, rebuilt)
-    return side, rebuilt
+        if not isinstance(doc.get("data"), dict) or not isinstance(doc.get("identity"), dict):
+            raise SidecarError(f"{side.name} has no data section to split")
+        body = dict(doc["data"])
+        old_privacy = doc.get("privacy") if isinstance(doc.get("privacy"), dict) else {}
+        pii = sorted({f["pii"] for f in body.get("fields", []) if isinstance(f, dict) and f.get("pii")})
+        audience = audience or body.get("audience")
+        if not audience:
+            raise SidecarError("the data section names no audience; pass --audience to say who this copy is for")
+        body["privacy"] = {"audience": audience, "contains_pii": bool(pii or old_privacy.get("contains_pii")),
+                           **({"pii_categories": pii} if pii else {}),
+                           "removed_fields": body.pop("removed_fields", [])}
+        body.pop("audience", None)
+        new_report = _report_doc(doc["identity"], body)
+        new_meta = {k: v for k, v in doc.items() if k != "data"} | {"spec_version": META_SPEC_VERSION}
+        _refuse_invalid(new_report, report)
+        _refuse_invalid(new_meta, side)
+        # Report first: a crash in between leaves the rows in both files, and running split again finishes it.
+        if report.exists() and _read_doc(report) != new_report:
+            raise SidecarError(f"{report.name} already exists with other content; move it away first")
+        _atomic_write(report, new_report)
+        _atomic_write(side, new_meta)
+    return side, report
 
 
 # --------------------------------------------------------------------------- appending (inspector side)
@@ -714,6 +799,9 @@ def append_inspection(
     target: str | os.PathLike,
     inspection: dict,
     allow_stale: bool = False,
+    replace_own: bool = False,
+    container: dict | None = None,
+    privacy: dict | None = None,
 ) -> tuple[Path, dict]:
     """Append one inspection under the writer lock. Re-reads the sidecar inside the lock, so
     concurrent inspectors and a concurrent re-stamp never drop each other's work.
@@ -722,6 +810,9 @@ def append_inspection(
       - the sidecar does not exist (stamp first),
       - inspection.parent_hash is not the current identity hash (the parent changed under you),
       - the id is already used, or the result would not validate.
+
+    replace_own lets a tool that re-runs swap out its own earlier pass (same id and inspector name).
+    container facts are merged in, and privacy is set, in the same write.
     """
     side = _as_sidecar(target)
     if not isinstance(inspection, dict):
@@ -734,9 +825,16 @@ def append_inspection(
         if inspection.get("parent_hash") != current and not allow_stale:
             raise SidecarError("parent_hash does not match the current identity hash: the parent changed "
                                "since you inspected it. Re-inspect, or pass allow_stale to keep it as history")
-        if any(i.get("id") == inspection.get("id") for i in doc.get("inspections", [])):
-            raise SidecarError(f"inspection id '{inspection.get('id')}' already exists")
-        doc.setdefault("inspections", []).append(inspection)
+        passes = doc.setdefault("inspections", [])
+        for old in [i for i in passes if i.get("id") == inspection.get("id")]:
+            if not replace_own or old.get("inspector", {}).get("name") != inspection["inspector"]["name"]:
+                raise SidecarError(f"inspection id '{inspection.get('id')}' already exists")
+            passes.remove(old)
+        passes.append(inspection)
+        if container:
+            doc["container"] = {**doc.get("container", {}), **container}
+        if privacy:
+            doc["privacy"] = privacy
         _refuse_invalid(doc, side)
         _atomic_write(side, doc)
     return side, doc

@@ -7,3 +7,5 @@ build/
 *.egg-info/
 *.meta.json.*.tmp
 *.meta.json.lock
+*.report.json.*.tmp
+*.report.json.lock
