@@ -1,17 +1,69 @@
-"""Command line: `sidecar validate`, `sidecar stamp`, `sidecar add-inspection`, `sidecar set-data`."""
+"""Command line: `sidecar inspect | stamp | add-inspection | set-report | split | validate`."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import asdict
 
-from .core import HASH_ALGORITHMS, SPEC_VERSION, SidecarError, append_inspection, set_data, stamp, validate_file
+from .core import (
+    HASH_ALGORITHMS, SPEC_VERSION, SidecarError, append_inspection, set_report, split_legacy, stamp, validate_file,
+)
+from .inspect import AI_ID, BASIC_ID, DEFAULT_MODEL, MAX_EXCERPTS, inspect_ai, inspect_file, iter_files
 
 
 def _err(msg: str) -> None:
     print(f"error: {msg}", file=sys.stderr)
+
+
+def _why(e: OSError | SidecarError) -> str:
+    return (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
+
+
+def _positive(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return n
+
+
+def _describe(doc: dict) -> str:
+    """One line for the terminal, e.g. `application/pdf, 3 pages, 3 excerpts`."""
+    c = doc.get("container", {})
+    basic = next(i for i in doc["inspections"] if i["id"] == BASIC_ID)
+    parts = [doc["identity"].get("mime_type", "unknown type")]
+    if "dimensions" in c:
+        parts.append(f"{c['dimensions']['width']}x{c['dimensions']['height']}")
+    if "page_count" in c:
+        parts.append(f"{c['page_count']} page(s)")
+    parts.append(f"{len(basic.get('content', {}).get('excerpts', []))} excerpt(s)")
+    return ", ".join(parts)
+
+
+def _inspect(args: argparse.Namespace) -> int:
+    failed, no_privacy, count = False, 0, 0
+    for path in iter_files(args.paths, args.recursive):  # one bad file must not stop the batch
+        count += 1
+        try:
+            side, doc = inspect_file(path, args.max_excerpts, args.pii, args.algorithm)
+            print(f"inspected {path}: {_describe(doc)}")
+            no_privacy += "privacy" not in doc and any(
+                e.get("text") for i in doc["inspections"] for e in i.get("content", {}).get("excerpts", []))
+            if args.ai:
+                _, doc = inspect_ai(path, args.model)
+                print(f"  summary: {next(i for i in doc['inspections'] if i['id'] == AI_ID)['content']['summary']}")
+        except (OSError, SidecarError) as e:
+            failed = True
+            _err(f"{path}: {_why(e)}")
+    if not count:
+        _err("no files to inspect")
+        return 1
+    if no_privacy:
+        print(f"note: {no_privacy} sidecar(s) hold text samples and don't say whether the file has personal data. "
+              "Run again with --pii (stores no text) or --no-pii.")
+    return 1 if failed else 0
 
 
 def _load_json(path: str):
@@ -42,14 +94,29 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--algorithm", choices=HASH_ALGORITHMS, default="sha256")
     s.add_argument("--mime-type")
     s.add_argument("--prune-stale", action="store_true", help="drop inspections made against an older hash")
-    s.add_argument("--data-json", metavar="PATH",
-                   help="also set the report data section from this JSON file (one parent only)")
 
-    d = sub.add_parser("set-data", help="set, replace or remove the report data section (parent not re-hashed)")
-    d.add_argument("target", help="the parent file or its sidecar")
-    d.add_argument("data", nargs="?", help="JSON file holding the data object, or - for stdin")
-    d.add_argument("--remove", action="store_true", help="remove the data section")
-    d.add_argument("--algorithm", choices=HASH_ALGORITHMS, help="hash for data_hash (default sha256)")
+    n = sub.add_parser("inspect", help="stamp files and fill in the basics: type, dimensions or pages, text samples")
+    n.add_argument("paths", nargs="+", help="files or folders (sidecars in a folder are skipped)")
+    n.add_argument("-r", "--recursive", action="store_true", help="go into subfolders")
+    n.add_argument("--max-excerpts", type=_positive, default=MAX_EXCERPTS, metavar="N",
+                   help=f"text samples to store per file, up to 1000 characters each (default {MAX_EXCERPTS})")
+    n.add_argument("--algorithm", choices=HASH_ALGORITHMS, help="default: what the sidecar uses, else sha256")
+    pii = n.add_mutually_exclusive_group()
+    pii.add_argument("--pii", action="store_true", default=None, help="the files hold personal data: store no text")
+    pii.add_argument("--no-pii", dest="pii", action="store_false", help="the files hold no personal data")
+    n.add_argument("--ai", action="store_true",
+                   help="also add a summary, language and tags. SENDS FILE CONTENT to the Claude API")
+    n.add_argument("--model", default=os.environ.get("SIDECAR_AI_MODEL", DEFAULT_MODEL),
+                   help=f"for --ai (default {DEFAULT_MODEL}, or $SIDECAR_AI_MODEL)")
+
+    d = sub.add_parser("set-report", help="create or replace a file's .report.json from a JSON file")
+    d.add_argument("target", help="the parent file (the report)")
+    d.add_argument("report", help="JSON file with the rows, fields and privacy record, or - for stdin")
+    d.add_argument("--algorithm", choices=HASH_ALGORITHMS, default="sha256")
+
+    p = sub.add_parser("split", help="move the data section of 0.3 sidecars into .report.json files")
+    p.add_argument("targets", nargs="+", help="parent files or their .meta.json")
+    p.add_argument("--audience", help="who the copy is for, when the old data section doesn't say")
 
     a = sub.add_parser("add-inspection", help="append one inspection safely (locked, atomic, validated)")
     a.add_argument("target", help="the parent file or its sidecar")
@@ -77,43 +144,42 @@ def main(argv: list[str] | None = None) -> int:
             print()
         return 1 if failed else 0
 
+    if args.cmd == "inspect":
+        return _inspect(args)
+
     if args.cmd == "stamp":
-        data = None
-        if args.data_json:
-            if len(args.parents) != 1:
-                _err("--data-json takes exactly one parent")
-                return 1
-            data = _load_json(args.data_json)
-            if data is None:
-                return 1
         failed = False
         for parent in args.parents:  # one bad path must not stop the batch
             try:
-                side, _ = stamp(parent, args.algorithm, mime_type=args.mime_type, prune_stale=args.prune_stale,
-                                data=data)
+                side, _ = stamp(parent, args.algorithm, mime_type=args.mime_type, prune_stale=args.prune_stale)
                 print(f"stamped {side}")
             except (OSError, SidecarError) as e:
                 failed = True
-                _err(f"{parent}: {e.strerror or e}" if isinstance(e, OSError) else f"{parent}: {e}")
+                _err(f"{parent}: {_why(e)}")
         return 1 if failed else 0
 
-    if args.cmd == "set-data":
-        if args.remove == (args.data is not None):
-            _err("give a data JSON file, or --remove")
-            return 1
-        data = None if args.remove else _load_json(args.data)
-        if data is None and not args.remove:
+    if args.cmd == "set-report":
+        report = _load_json(args.report)
+        if report is None:
             return 1
         try:
-            side, _ = set_data(args.target, data, args.algorithm)
-        except OSError as e:
-            _err(f"{e.filename or args.target}: {e.strerror or e}")
+            side, _ = set_report(args.target, report, args.algorithm)
+        except (OSError, SidecarError) as e:
+            _err(f"{args.target}: {_why(e)}")
             return 1
-        except SidecarError as e:
-            _err(str(e))
-            return 1
-        print(f"{'removed data from' if args.remove else 'set data on'} {side}")
+        print(f"wrote {side}")
         return 0
+
+    if args.cmd == "split":
+        failed = False
+        for target in args.targets:
+            try:
+                side, report_side = split_legacy(target, args.audience)
+                print(f"split {side} -> {report_side}")
+            except (OSError, SidecarError) as e:
+                failed = True
+                _err(f"{target}: {_why(e)}")
+        return 1 if failed else 0
 
     try:
         raw = sys.stdin.read() if args.inspection == "-" else open(args.inspection, encoding="utf-8").read()

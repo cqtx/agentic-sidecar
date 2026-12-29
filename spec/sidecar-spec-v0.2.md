@@ -3,7 +3,7 @@
 **Version:** 0.2.2
 **Date:** 2026-12-18
 **Status:** Draft
-**Schema:** [`src/agentic_sidecar/schema/sidecar-0.2.schema.json`](../src/agentic_sidecar/schema/sidecar-0.2.schema.json) (JSON Schema 2020-12, `$id` `urn:agentic-sidecar:schema:0.2`)
+**Schema:** [`src/agentic_sidecar/schema/meta-0.2.schema.json`](../src/agentic_sidecar/schema/meta-0.2.schema.json) (JSON Schema 2020-12, `$id` `urn:agentic-sidecar:schema:0.2`)
 **Changes from 0.1:** see [Changelog](#changelog)
 
 ## 1. Purpose

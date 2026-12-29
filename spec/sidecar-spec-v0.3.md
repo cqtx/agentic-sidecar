@@ -3,7 +3,7 @@
 **Version:** 0.3.0
 **Date:** 2026-12-18
 **Status:** Draft
-**Schema:** [`src/agentic_sidecar/schema/sidecar-0.3.schema.json`](../src/agentic_sidecar/schema/sidecar-0.3.schema.json) (JSON Schema 2020-12, `$id` `urn:agentic-sidecar:schema:0.3`)
+**Schema:** `sidecar-0.3.schema.json` (removed in 0.4; see commit `ac89306`) (JSON Schema 2020-12, `$id` `urn:agentic-sidecar:schema:0.3`)
 **Changes:** see [Changelog](#changelog). New in 0.3: [report data](#45-report-data-03).
 
 ## 1. Purpose
